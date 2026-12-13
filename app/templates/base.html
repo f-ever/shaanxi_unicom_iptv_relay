@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}IPTV 中转服务{% endblock %}</title>
+<style>
+:root{--bg:#f5f7fb;--card:#fff;--ink:#1f2937;--muted:#6b7280;--line:#e5e7eb;--accent:#2563eb;--ok:#059669;--bad:#dc2626}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+header{background:#0f172a;color:#fff;padding:14px 20px;display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+header b{font-size:16px;font-weight:600}
+header nav{margin-left:auto;display:flex;gap:14px}
+header a{color:#cbd5e1;text-decoration:none;font-size:14px}
+header a:hover{color:#fff}
+main{max-width:1040px;margin:24px auto;padding:0 16px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin-bottom:18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.card .k{color:var(--muted);font-size:12px;letter-spacing:.04em}
+.card .v{font-size:20px;font-weight:600;margin-top:4px;word-break:break-all}
+.card .s{color:var(--muted);font-size:12px;margin-top:2px}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px;margin-bottom:16px}
+h2{font-size:15px;margin:0 0 14px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}
+label{display:block}
+label span{display:block;font-size:13px;margin-bottom:4px;color:#374151}
+label em{display:block;font-size:12px;color:var(--muted);font-style:normal;margin-top:3px}
+input[type=text],input[type=password]{width:100%;padding:8px 10px;border:1px solid #d1d5db;border-radius:8px;font:inherit;background:#fff}
+input.mono{font-family:ui-monospace,Consolas,monospace;font-size:13px}
+input:focus{outline:2px solid #bfdbfe;border-color:var(--accent)}
+.bar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:16px}
+button{padding:9px 16px;border-radius:8px;border:1px solid transparent;font:inherit;cursor:pointer}
+.primary{background:var(--accent);color:#fff}
+.ghost{background:#fff;border-color:#d1d5db;color:#374151}
+.danger{background:#fff;border-color:#fecaca;color:var(--bad)}
+.flash{padding:10px 14px;border-radius:8px;margin-bottom:10px;font-size:14px}
+.flash.ok{background:#ecfdf5;color:#065f46;border:1px solid #a7f3d0}
+.flash.error{background:#fef2f2;color:#991b1b;border:1px solid #fecaca}
+code{background:#f3f4f6;padding:2px 6px;border-radius:6px;font-family:ui-monospace,Consolas,monospace;font-size:13px}
+a{color:var(--accent)}
+.muted{color:var(--muted);font-size:13px}
+.pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px}
+.pill.ok{background:#ecfdf5;color:var(--ok)}
+.pill.bad{background:#fef2f2;color:var(--bad)}
+</style>
+</head>
+<body>
+<header>
+  <b>陕西联通 IPTV 中转服务</b>
+  <nav>
+    <a href="/">概览</a>
+    <a href="/admin">设置</a>
+    <a href="/admin/channels">频道</a>
+    <a href="/playlist.m3u" target="_blank">播放清单</a>
+    {% if auth_enabled %}
+      {% if authed %}
+        <a href="/admin/account">账号</a>
+        <a href="/admin/logout">退出</a>
+      {% else %}
+        <a href="/admin/login">登录</a>
+      {% endif %}
+    {% endif %}
+  </nav>
+</header>
+<main>
+  {% with msgs = get_flashed_messages(with_categories=true) %}
+    {% for cat, m in msgs %}<div class="flash {{ cat }}">{{ m }}</div>{% endfor %}
+  {% endwith %}
+  {% block body %}{% endblock %}
+</main>
+</body>
+</html>

@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+{% block title %}频道管理 · IPTV 中转服务{% endblock %}
+{% block body %}
+
+<div class="cards">
+  <div class="card"><div class="k">上游源</div><div class="v">{{ total }}</div>
+    <div class="s">{{ stations|length }} 个台</div></div>
+  <div class="card"><div class="k">对外发布</div><div class="v">{{ live }}</div>
+    <div class="s">可多选，默认每台 1 个源</div></div>
+  <div class="card"><div class="k">名称规则</div><div class="v">{{ rules|length }}</div>
+    <div class="s">按顺序逐条正则替换</div></div>
+</div>
+
+<section>
+  <h2>名称替换规则</h2>
+  <form method="post" action="/admin/rules/save">
+    {{ csrf_field() }}
+    <table style="width:100%;border-collapse:collapse">
+      <thead><tr class="muted" style="text-align:left">
+        <th style="padding:6px 4px">启用</th><th>正则</th><th>替换为</th><th>删除</th>
+      </tr></thead>
+      <tbody>
+      {% for r in rules %}
+        <tr>
+          <td><input type="checkbox" name="on_{{ r.id }}" {% if r.enabled %}checked{% endif %}></td>
+          <td><input type="text" class="mono" name="p_{{ r.id }}" value="{{ r.pattern }}"></td>
+          <td><input type="text" class="mono" name="r_{{ r.id }}" value="{{ r.replacement }}"></td>
+          <td><input type="checkbox" name="del_{{ r.id }}"></td>
+        </tr>
+      {% endfor %}
+        <tr>
+          <td><span class="muted">新增</span></td>
+          <td><input type="text" class="mono" name="new_p" placeholder="例如 \s*(高清|超清)\s*$"></td>
+          <td><input type="text" class="mono" name="new_r" placeholder="替换为空即删除"></td>
+          <td></td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="bar">
+      <button class="primary" type="submit">保存规则</button>
+      <span class="muted">规则对“上游台名”生效；下面的自定义名称优先。</span>
+    </div>
+  </form>
+</section>
+
+<form method="post" action="/admin/channels/save">
+  {{ csrf_field() }}
+  {% for st in stations %}
+  {% set si = loop.index0 %}
+  <section>
+    <h2 style="display:flex;align-items:center;gap:10px">
+      {% if st.best and st.best.logo %}
+        <span style="display:flex;align-items:center;justify-content:center;width:66px;height:34px;
+                     background:#9ca3af;border-radius:6px;padding:3px;flex:0 0 auto">
+          <img src="{{ st.best.logo }}" alt="" referrerpolicy="no-referrer" loading="lazy"
+               onerror="this.parentNode.style.display='none'"
+               style="max-width:100%;max-height:100%;object-fit:contain">
+        </span>
+      {% endif %}
+      <span>{{ st.name }}</span>
+      <span class="muted">{{ st.sources|length }} 个源</span>
+      {% if not st.enabled %}<span class="pill bad">已停止发布</span>{% endif %}
+      <span style="margin-left:auto;display:flex;gap:8px;align-items:center">
+        <span class="muted">排序</span>
+        <input type="text" name="order_{{ si }}" value="{{ st.order }}"
+               style="width:70px;padding:4px 8px">
+      </span>
+    </h2>
+    <table style="width:100%;border-collapse:collapse;font-size:13px">
+      <thead><tr class="muted" style="text-align:left">
+        <th style="padding:4px">发布</th><th>显示名</th><th>上游名</th>
+        <th>清晰度</th><th>码率</th><th>编号</th><th>回看</th>
+      </tr></thead>
+      <tbody>
+      {% for s in st.sources %}
+        <tr>
+          <td><input type="checkbox" class="pubbox" data-st="{{ si }}"
+                     name="pub_{{ si }}" value="{{ s.code }}"
+                     {% if s.enabled %}checked{% endif %}></td>
+          <td><input type="text" name="nm_{{ s.code }}" value="{{ s.name }}"
+                     class="mono" style="width:150px"></td>
+          <td class="muted">{{ s.raw }}</td>
+          <td>{{ s.quality or "-" }}</td>
+          <td class="muted">{{ s.rates|join("/") or "-" }}</td>
+          <td class="mono" style="font-size:12px">{{ s.code }}</td>
+          <td>{% set rp = replay.get(s.code) %}
+            {% if rp and rp[0] %}是（{{ rp[0] }}/{{ rp[1] }}）{% else %}否{% endif %}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    <div class="bar">
+      <button class="ghost" type="submit" formaction="/admin/channels/move"
+              onclick="this.form.i.value='{{ si }}';this.form.dir.value='up'">上移</button>
+      <button class="ghost" type="submit" formaction="/admin/channels/move"
+              onclick="this.form.i.value='{{ si }}';this.form.dir.value='down'">下移</button>
+    </div>
+  </section>
+  {% endfor %}
+
+  <input type="hidden" name="i" value="">
+  <input type="hidden" name="dir" value="">
+  <input type="hidden" name="form_full" value="1">
+
+  <div class="bar">
+    <button class="primary" type="submit">保存全部</button>
+    <span class="muted">发布为复选框，可同时勾选多个源；全不勾即该台不发布。</span>
+    <button class="ghost" type="submit" formaction="/admin/channels/presort"
+            onclick="return confirm('按 CCTV → 卫视 → 其他 重排，会覆盖手动顺序，继续？')">预排序</button>
+    <button class="ghost" type="submit" formaction="/admin/channels/refresh"
+            onclick="return confirm('从上游重新拉取并预排序，继续？')">刷新上游</button>
+  </div>
+</form>
+
+{% endblock %}

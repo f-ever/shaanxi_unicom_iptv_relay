@@ -1,0 +1,25 @@
+# 运行期数据与日志
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# 本地构建产物
+build/
+dist/
+*.spec
+
+# 虚拟环境与缓存
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# 与镜像无关的文件
+.git/
+.gitignore
+.dockerignore
+README.md
+DC*.md
+tools/
+verify.py

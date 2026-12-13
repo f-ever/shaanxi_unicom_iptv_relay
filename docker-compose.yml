@@ -1,0 +1,35 @@
+services:
+  iptv-relay:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: shaanxi-iptv-relay:latest
+    container_name: iptv-relay
+    restart: unless-stopped
+
+    ports:
+      # 宿主机端口:容器端口（容器内固定 23456，改了要同步改下面的 PORT/健康检查）
+      - "23456:23456"
+
+    environment:
+      PORT: "23456"
+      IPTV_DB: /data/iptv.db
+      TZ: Asia/Shanghai
+      # 首次启动的管理账号密码（仅首次初始化生效，之后以库内为准）
+      # ADMIN_USER: admin
+      # ADMIN_PASSWORD: change-me
+      # 反代已鉴权的内网才可关闭管理登录
+      # IPTV_NO_AUTH: "1"
+      # 会话密钥：不设则自动生成并持久化到数据库
+      # SECRET_KEY: change-me
+
+    volumes:
+      # SQLite（设置 + authToken + 管理账号）持久化到宿主机 ./data
+      - ./data:/data
+
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:23456/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s

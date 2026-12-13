@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block title %}设置 · IPTV 中转服务{% endblock %}
+{% block body %}
+
+{% if not auth_enabled %}
+  <div class="flash error">登录校验已通过环境变量 <code>IPTV_NO_AUTH</code> 关闭，
+  仅建议在反向代理已做鉴权的内网使用。</div>
+{% elif account.must_change %}
+  <div class="flash error">仍在使用初始密码，请到 <a href="/admin/account">账号</a> 页修改后再使用。</div>
+{% endif %}
+
+<div class="cards">
+  <div class="card">
+    <div class="k">频道</div>
+    <div class="v">{{ channels }}</div>
+    <div class="s">来自 chnInfos，已去重</div>
+  </div>
+  <div class="card">
+    <div class="k">authToken</div>
+    <div class="v" style="font-size:14px">
+      {% if token.valid %}<span class="pill ok">可用</span>{% else %}<span class="pill bad">缺失</span>{% endif %}
+      <span class="muted">{{ token.age if token.age is not none else "-" }} 秒前</span>
+    </div>
+    <div class="s" style="font-family:ui-monospace,Consolas,monospace">{{ token.token[:28] }}…</div>
+  </div>
+  <div class="card">
+    <div class="k">存储</div>
+    <div class="v" style="font-size:13px;font-family:ui-monospace,Consolas,monospace">{{ stats.db }}</div>
+    <div class="s">{{ stats.settings }} 项设置已持久化</div>
+  </div>
+  <div class="card">
+    <div class="k">运行</div>
+    <div class="v">{{ (uptime // 3600) }}h {{ (uptime % 3600 // 60) }}m</div>
+    <div class="s">播放清单：<a href="{{ base }}/playlist.m3u" target="_blank">/playlist.m3u</a></div>
+  </div>
+</div>
+
+<section>
+  <h2>操作</h2>
+  <div class="bar" style="margin-top:0">
+    <form method="post" action="/admin/refresh" style="display:inline">
+      {{ csrf_field() }}
+      <button class="ghost" type="submit">刷新 authToken</button>
+    </form>
+    <form method="post" action="/admin/test" style="display:inline">
+      {{ csrf_field() }}
+      <button class="ghost" type="submit">测试直播（{{ settings.default_chn }}）</button>
+    </form>
+    <form method="post" action="/admin/reset" style="display:inline"
+          onsubmit="return confirm('恢复默认会覆盖当前所有设置，确定？')">
+      {{ csrf_field() }}
+      <button class="danger" type="submit">恢复默认</button>
+    </form>
+  </div>
+</section>
+
+<form method="post" action="/admin/save">
+  {{ csrf_field() }}
+  {% for title, keys in groups %}
+  <section>
+    <h2>{{ title }}</h2>
+    <div class="grid">
+      {% for k in keys %}
+      <label>
+        <span>{{ fields[k][0] }}</span>
+        <input type="text" name="{{ k }}" value="{{ settings[k] }}"
+               class="{{ 'mono' if k in ('auth_token', 'user_token', 'sn') else '' }}"
+               autocomplete="off" spellcheck="false">
+        <em>{{ fields[k][1] }}</em>
+      </label>
+      {% endfor %}
+    </div>
+  </section>
+  {% endfor %}
+  <div class="bar">
+    <button class="primary" type="submit">保存设置</button>
+    <span class="muted">保存后立即生效，无需重启。</span>
+  </div>
+</form>
+
+{% endblock %}

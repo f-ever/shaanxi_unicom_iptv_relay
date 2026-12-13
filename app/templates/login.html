@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}登录 · IPTV 中转服务{% endblock %}
+{% block body %}
+<section style="max-width:380px;margin:40px auto">
+  <h2>管理登录</h2>
+  <form method="post">
+    {{ csrf_field() }}
+    <label>
+      <span>账号</span>
+      <input type="text" name="username" value="{{ username }}" autocomplete="username"
+             autocapitalize="off" spellcheck="false">
+    </label>
+    <label style="margin-top:10px">
+      <span>密码</span>
+      <input type="password" name="password" autofocus autocomplete="current-password">
+    </label>
+    <div class="bar">
+      <button class="primary" type="submit">登录</button>
+      <span class="muted">单用户模式；忘记密码可清空 data/iptv.db 里的 auth 表重置。</span>
+    </div>
+  </form>
+</section>
+{% endblock %}

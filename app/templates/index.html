@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}概览 · IPTV 中转服务{% endblock %}
+{% block body %}
+
+<div class="cards">
+  <div class="card">
+    <div class="k">频道数</div><div class="v">{{ channels }}</div>
+    <div class="s">去重后的可播频道</div>
+  </div>
+  <div class="card">
+    <div class="k">authToken</div>
+    <div class="v" style="font-size:14px">
+      {% if token.valid %}<span class="pill ok">可用</span>{% else %}<span class="pill bad">缺失</span>{% endif %}
+    </div>
+    <div class="s">签发于 {{ token.age if token.age is not none else "-" }} 秒前</div>
+  </div>
+  <div class="card">
+    <div class="k">运行时长</div><div class="v">{{ (uptime // 3600) }}h {{ (uptime % 3600 // 60) }}m</div>
+    <div class="s">服务已就绪</div>
+  </div>
+</div>
+
+<section>
+  <h2>播放器订阅地址</h2>
+  <p><code>{{ base }}/playlist.m3u</code></p>
+  <p class="muted">Emby / Jellyfin / Kodi / tvheadend 均可直接添加。</p>
+  <div class="bar">
+    <a href="{{ base }}/playlist.m3u" target="_blank">打开清单</a>
+    <a href="{{ base }}/epg.xml" target="_blank">XMLTV 节目单</a>
+    <a href="{{ base }}/channels.json" target="_blank">频道 JSON</a>
+    <a href="/admin">进入设置</a>
+  </div>
+</section>
+
+<section>
+  <h2>接口</h2>
+  <p class="muted">
+    <code>/live/{chn}.m3u8</code> 直播 ·
+    <code>/replay/{chn}.m3u8?start=秒&amp;end=秒</code> 回看 ·
+    <code>/epg/{chn}?date=yyyyMMdd</code> 节目单 JSON ·
+    <code>/epg.xml?date=yyyyMMdd</code> XMLTV ·
+    <code>/healthz</code> 健康检查
+  </p>
+</section>
+
+{% endblock %}
