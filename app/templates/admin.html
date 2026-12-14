@@ -1,5 +1,7 @@
 {% extends "base.html" %}
 {% block title %}设置 · IPTV 中转服务{% endblock %}
+{% block heading %}设置{% endblock %}
+{% block subheading %}<div class="sub">账号、设备指纹、播放与网络参数</div>{% endblock %}
 {% block body %}
 
 {% if not auth_enabled %}
@@ -9,44 +11,49 @@
   <div class="flash error">仍在使用初始密码，请到 <a href="/admin/account">账号</a> 页修改后再使用。</div>
 {% endif %}
 
-<div class="cards">
-  <div class="card">
-    <div class="k">频道</div>
-    <div class="v">{{ channels }}</div>
-    <div class="s">来自 chnInfos，已去重</div>
+<div class="stat-grid">
+  <div class="stat">
+    <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8"/></svg></div>
+    <div><div class="label">频道</div><div class="value">{{ channels }}</div><div class="hint">来自 chnInfos，已去重</div></div>
   </div>
-  <div class="card">
-    <div class="k">authToken</div>
-    <div class="v" style="font-size:14px">
-      {% if token.valid %}<span class="pill ok">可用</span>{% else %}<span class="pill bad">缺失</span>{% endif %}
-      <span class="muted">{{ token.age if token.age is not none else "-" }} 秒前</span>
+  <div class="stat">
+    <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="8" cy="12" r="4"/><path d="M15 9h6v6h-6z"/></svg></div>
+    <div>
+      <div class="label">authToken</div>
+      <div class="value small">
+        {% if token.valid %}<span class="pill ok">可用</span>{% else %}<span class="pill bad">缺失</span>{% endif %}
+        <span class="muted">{{ token.age if token.age is not none else "-" }} 秒前</span>
+      </div>
+      <div class="hint mono">{{ token.token[:28] }}…</div>
     </div>
-    <div class="s" style="font-family:ui-monospace,Consolas,monospace">{{ token.token[:28] }}…</div>
   </div>
-  <div class="card">
-    <div class="k">存储</div>
-    <div class="v" style="font-size:13px;font-family:ui-monospace,Consolas,monospace">{{ stats.db }}</div>
-    <div class="s">{{ stats.settings }} 项设置已持久化</div>
+  <div class="stat">
+    <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg></div>
+    <div><div class="label">存储</div><div class="value small mono">{{ stats.db }}</div><div class="hint">{{ stats.settings }} 项设置已持久化</div></div>
   </div>
-  <div class="card">
-    <div class="k">运行</div>
-    <div class="v">{{ (uptime // 3600) }}h {{ (uptime % 3600 // 60) }}m</div>
-    <div class="s">播放清单：<a href="{{ base }}/playlist.m3u" target="_blank">/playlist.m3u</a></div>
+  <div class="stat">
+    <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg></div>
+    <div><div class="label">运行</div><div class="value">{{ (uptime // 3600) }}h {{ (uptime % 3600 // 60) }}m</div>
+      <div class="hint"><a href="{{ base }}/playlist.m3u" target="_blank" rel="noopener">/playlist.m3u</a></div></div>
   </div>
 </div>
 
-<section>
-  <h2>操作</h2>
-  <div class="bar" style="margin-top:0">
-    <form method="post" action="/admin/refresh" style="display:inline">
+<section class="panel">
+  <div class="panel-head">
+    <h2>操作</h2>
+    <span class="spacer"></span>
+    <span class="muted">耗时操作会直接在当前请求执行，请勿重复点击</span>
+  </div>
+  <div class="actions" style="margin-top:0">
+    <form method="post" action="/admin/refresh">
       {{ csrf_field() }}
       <button class="ghost" type="submit">刷新 authToken</button>
     </form>
-    <form method="post" action="/admin/test" style="display:inline">
+    <form method="post" action="/admin/test">
       {{ csrf_field() }}
       <button class="ghost" type="submit">测试直播（{{ settings.default_chn }}）</button>
     </form>
-    <form method="post" action="/admin/reset" style="display:inline"
+    <form method="post" action="/admin/reset"
           onsubmit="return confirm('恢复默认会覆盖当前所有设置，确定？')">
       {{ csrf_field() }}
       <button class="danger" type="submit">恢复默认</button>
@@ -57,11 +64,11 @@
 <form method="post" action="/admin/save">
   {{ csrf_field() }}
   {% for title, keys in groups %}
-  <section>
-    <h2>{{ title }}</h2>
-    <div class="grid">
+  <section class="panel">
+    <div class="panel-head"><h2>{{ title }}</h2></div>
+    <div class="field-grid">
       {% for k in keys %}
-      <label>
+      <label class="field">
         <span>{{ fields[k][0] }}</span>
         <input type="text" name="{{ k }}" value="{{ settings[k] }}"
                class="{{ 'mono' if k in ('auth_token', 'user_token', 'sn') else '' }}"
@@ -72,9 +79,8 @@
     </div>
   </section>
   {% endfor %}
-  <div class="bar">
+  <div class="sticky-actions">
     <button class="primary" type="submit">保存设置</button>
-    <span class="muted">保存后立即生效，无需重启。</span>
   </div>
 </form>
 

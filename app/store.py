@@ -4,6 +4,7 @@
 数据库路径可用环境变量 `IPTV_DB` 覆盖，默认 `server/data/iptv.db`。
 """
 
+import json
 import os
 import sqlite3
 import sys
@@ -75,6 +76,18 @@ CREATE TABLE IF NOT EXISTS logos (
     updated_at INTEGER NOT NULL DEFAULT 0,
     ok         INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS subscriptions (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL DEFAULT '',
+    token       TEXT NOT NULL UNIQUE,
+    cidrs       TEXT NOT NULL DEFAULT '',
+    enable_m3u  INTEGER NOT NULL DEFAULT 1,
+    enable_epg  INTEGER NOT NULL DEFAULT 1,
+    epg_days    INTEGER NOT NULL DEFAULT 2,
+    channels    TEXT NOT NULL DEFAULT '[]',
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    updated_at  INTEGER NOT NULL DEFAULT 0
+);
 """
 
 
@@ -121,6 +134,19 @@ class LogoRow(TypedDict):
     modified: str
     updated_at: int
     ok: int
+
+
+class SubRow(TypedDict):
+    id: int
+    name: str
+    token: str
+    cidrs: str
+    enable_m3u: int
+    enable_epg: int
+    epg_days: int
+    channels: str
+    enabled: int
+    updated_at: int
 
 
 def _as_str(v: object, default: str = "") -> str:
@@ -457,3 +483,110 @@ def logo_list() -> list[LogoRow]:
             "ok": _as_int(d["ok"]),
         })
     return out
+
+
+# ---------------- 对外订阅 ----------------
+
+def _sub_obj(row: sqlite3.Row) -> SubRow:
+    d = _obj(row)
+    return {
+        "id": _as_int(d["id"]),
+        "name": _as_str(d["name"]),
+        "token": _as_str(d["token"]),
+        "cidrs": _as_str(d["cidrs"]),
+        "enable_m3u": _as_int(d["enable_m3u"], 1),
+        "enable_epg": _as_int(d["enable_epg"], 1),
+        "epg_days": _as_int(d["epg_days"], 2),
+        "channels": _as_str(d["channels"], "[]"),
+        "enabled": _as_int(d["enabled"], 1),
+        "updated_at": _as_int(d["updated_at"]),
+    }
+
+
+_SUB_COLS = ("id, name, token, cidrs, enable_m3u, enable_epg, epg_days, "
+             "channels, enabled, updated_at")
+
+
+def sub_list() -> list[SubRow]:
+    init()
+    with _connect() as conn:
+        rows = _rows(conn.execute(
+            "SELECT " + _SUB_COLS + " FROM subscriptions ORDER BY id"))
+    return [_sub_obj(r) for r in rows]
+
+
+def sub_get(sid: int) -> SubRow | None:
+    init()
+    with _connect() as conn:
+        row = _fetchone(conn.execute(
+            "SELECT " + _SUB_COLS + " FROM subscriptions WHERE id=?", (sid,)))
+    return _sub_obj(row) if row else None
+
+
+def sub_by_token(token: str) -> SubRow | None:
+    init()
+    with _connect() as conn:
+        row = _fetchone(conn.execute(
+            "SELECT " + _SUB_COLS + " FROM subscriptions WHERE token=?", (token,)))
+    return _sub_obj(row) if row else None
+
+
+def sub_create(name: str, token: str, cidrs: str, enable_m3u: int,
+               enable_epg: int, epg_days: int, selected: Iterable[str]) -> int:
+    init()
+    with _connect() as conn:
+        cur = conn.execute(
+            "INSERT INTO subscriptions(name, token, cidrs, enable_m3u, enable_epg, "
+            + "epg_days, channels, enabled, updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+            (name, token, cidrs, int(enable_m3u), int(enable_epg), int(epg_days),
+             json.dumps(list(selected), ensure_ascii=False), 1, int(time.time())))
+        last = cur.lastrowid
+    return int(last or 0)
+
+
+def sub_update(sid: int, name: str, cidrs: str, enable_m3u: int,
+               enable_epg: int, epg_days: int, selected: Iterable[str],
+               enabled: int) -> None:
+    init()
+    with _connect() as conn:
+        _ = conn.execute(
+            "UPDATE subscriptions SET name=?, cidrs=?, enable_m3u=?, enable_epg=?, "
+            + "epg_days=?, channels=?, enabled=?, updated_at=? WHERE id=?",
+            (name, cidrs, int(enable_m3u), int(enable_epg), int(epg_days),
+             json.dumps(list(selected), ensure_ascii=False), int(enabled),
+             int(time.time()), sid))
+
+
+def sub_delete(sid: int) -> None:
+    init()
+    with _connect() as conn:
+        _ = conn.execute("DELETE FROM subscriptions WHERE id=?", (sid,))
+
+
+def sub_set_token(sid: int, token: str) -> None:
+    init()
+    with _connect() as conn:
+        _ = conn.execute("UPDATE subscriptions SET token=?, updated_at=? WHERE id=?",
+                         (token, int(time.time()), sid))
+
+
+def sub_selected(row: SubRow) -> list[str]:
+    """订阅勾选的频道名（兼容旧版按源 code 保存的数据）。"""
+    try:
+        parsed = cast(object, json.loads(row["channels"]))
+    except ValueError:
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [x for x in cast("list[object]", parsed) if isinstance(x, str)]
+
+
+def delete_channel_prefs(codes: Iterable[str]) -> int:
+    """删除已从上游消失的源设置，返回删除行数。"""
+    init()
+    n = 0
+    with _connect() as conn:
+        for code in codes:
+            cur = conn.execute("DELETE FROM channels WHERE code=?", (code,))
+            n += int(cur.rowcount)
+    return n

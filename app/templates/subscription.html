@@ -1,0 +1,151 @@
+{% extends "base.html" %}
+{% block title %}{{ "编辑订阅" if sub else "新建订阅" }} · IPTV 中转服务{% endblock %}
+{% block heading %}{{ "编辑订阅" if sub else "新建订阅" }}{% endblock %}
+{% block subheading %}<div class="sub">来源白名单、功能开关与频道范围</div>{% endblock %}
+{% block body %}
+
+<form id="channel-form" method="post" action="{{ '/admin/subscriptions/%d' % sub.id if sub else '/admin/subscriptions/new' }}">
+  {{ csrf_field() }}
+
+{% if sub %}
+<section class="panel">
+  <div class="check-row" style="margin-top:0">
+    <label><input type="checkbox" name="enabled"
+      {% if sub.enabled %}checked{% endif %}> 订阅启用</label>
+    <span class="muted">关闭后该订阅的所有地址立即失效</span>
+    {% if sub.enabled %}<span class="pill ok">当前启用</span>
+    {% else %}<span class="pill bad">当前停用</span>{% endif %}
+  </div>
+</section>
+
+<section class="panel">
+  <div class="panel-head">
+    <h2>订阅地址</h2>
+    <span class="spacer"></span>
+    <span class="muted">修改 token 并保存后旧地址立即失效</span>
+  </div>
+  {% if sub.enable_m3u %}
+  <div class="endpoint">
+    <code>{{ base }}/sub/{{ sub.token }}/playlist.m3u</code>
+    <button class="ghost sm" type="button" data-copy="{{ base }}/sub/{{ sub.token }}/playlist.m3u">复制</button>
+  </div>
+  {% endif %}
+  {% if sub.enable_epg %}
+  <div class="endpoint">
+    <code>{{ base }}/sub/{{ sub.token }}/epg.xml</code>
+    <button class="ghost sm" type="button" data-copy="{{ base }}/sub/{{ sub.token }}/epg.xml">复制</button>
+  </div>
+  {% endif %}
+  <p class="muted">当前 token：<code>{{ token }}</code>；
+  地址只在启用对应功能时可用，更换 token 后旧地址立即失效。</p>
+</section>
+{% endif %}
+
+  <section class="panel">
+    <div class="panel-head"><h2>基本设置</h2></div>
+    <div class="field-grid">
+      <label class="field">
+        <span>名称</span>
+        <input type="text" name="name" value="{{ sub.name if sub else '' }}" required
+               placeholder="例如 客厅电视">
+        <em>仅用于后台识别</em>
+      </label>
+      <label class="field">
+        <span>订阅 token</span>
+        <div class="token-input">
+          <input type="text" name="token" value="{{ token }}" class="mono"
+                 maxlength="64" autocomplete="off" spellcheck="false"
+                 placeholder="留空自动生成">
+          <button type="button" class="ghost" id="tokenRandom">随机生成</button>
+        </div>
+        <em>4–64 位字母/数字/_/-；留空自动生成，修改后旧地址失效</em>
+      </label>
+      <label class="field">
+        <span>EPG 前后天数</span>
+        <input type="number" name="epg_days" min="1" max="7"
+               value="{{ sub.epg_days if sub else 2 }}">
+        <em>前后各 N 天（含今天，共 2N+1 天），含已结束节目；N=2 即当前时间前后 2 天</em>
+      </label>
+    </div>
+    <label class="field" style="margin-top:14px">
+      <span>来源 IP 白名单（CIDR）</span>
+      <textarea name="cidrs" rows="3" spellcheck="false"
+                placeholder="例如 192.168.1.0/24 或 10.0.0.8/32">{{ sub.cidrs if sub else '' }}</textarea>
+      <em>每行或逗号分隔；留空、0.0.0.0 或 0.0.0.0/0 允许所有来源。不在名单内的请求返回 403。</em>
+    </label>
+    <div class="check-row">
+      <label><input type="checkbox" name="enable_m3u"
+        {% if not sub or sub.enable_m3u %}checked{% endif %}> 启用 M3U 清单 / 直播 / 回看</label>
+      <label><input type="checkbox" name="enable_epg"
+        {% if not sub or sub.enable_epg %}checked{% endif %}> 启用 EPG XML</label>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>频道范围</h2>
+      <span class="spacer"></span>
+      <span class="muted">只勾选频道；具体启用哪个源请到「频道」页统一设置</span>
+    </div>
+    <div class="channel-tools">
+      <button type="button" class="ghost" id="chkAll">全选</button>
+      <button type="button" class="ghost" id="chkNone">取消全选</button>
+      <button type="button" class="ghost" id="chkInvert">反选</button>
+    </div>
+    {% if channel_options %}
+      <div class="channel-grid">
+        {% for name, _count in channel_options %}
+        <label class="channel-item">
+          <input type="checkbox" name="station" value="{{ name }}"
+                 {% if name in selected %}checked{% endif %}>
+          <span>{{ name }}</span>
+        </label>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="flash error">频道快照尚未就绪，后台正在拉取上游；稍后刷新再配置频道。</div>
+    {% endif %}
+  </section>
+
+  <div class="sticky-actions sub-actions">
+    <button class="primary" type="submit">保存订阅</button>
+    <a role="button" class="ghost" href="/admin/subscriptions">返回列表</a>
+  </div>
+</form>
+
+<script>
+  (function () {
+    function boxes() {
+      return document.querySelectorAll('#channel-form input[name="station"]');
+    }
+    var all = document.getElementById("chkAll");
+    var none = document.getElementById("chkNone");
+    var invert = document.getElementById("chkInvert");
+    if (all) all.addEventListener("click", function () {
+      boxes().forEach(function (b) { b.checked = true; });
+    });
+    if (none) none.addEventListener("click", function () {
+      boxes().forEach(function (b) { b.checked = false; });
+    });
+    if (invert) invert.addEventListener("click", function () {
+      boxes().forEach(function (b) { b.checked = !b.checked; });
+    });
+
+    var randomBtn = document.getElementById("tokenRandom");
+    var tokenInput = document.querySelector('#channel-form input[name="token"]');
+    if (randomBtn && tokenInput) randomBtn.addEventListener("click", function () {
+      var bytes = new Uint8Array(8);
+      if (window.crypto && window.crypto.getRandomValues) {
+        window.crypto.getRandomValues(bytes);
+      } else {
+        for (var i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+      }
+      tokenInput.value = Array.prototype.map.call(bytes, function (b) {
+        return ("0" + b.toString(16)).slice(-2);
+      }).join("");
+      tokenInput.focus();
+    });
+  })();
+</script>
+
+{% endblock %}

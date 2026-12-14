@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% block title %}订阅 · IPTV 中转服务{% endblock %}
+{% block heading %}对外订阅{% endblock %}
+{% block subheading %}<div class="sub">独立 token、来源 IP 白名单与频道范围</div>{% endblock %}
+{% block actions %}<a role="button" class="primary sm" href="/admin/subscriptions/new">新建订阅</a>{% endblock %}
+{% block body %}
+
+{% if not ready %}
+<div class="flash error">频道快照尚未就绪，后台正在拉取上游频道；稍后刷新再选择源。</div>
+{% endif %}
+
+<div class="stat-grid">
+  <div class="stat">
+    <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h16v10H4z"/><path d="M8 7V5h8v2"/><path d="M8 12h8M8 15h5"/></svg></div>
+    <div><div class="label">订阅数</div><div class="value">{{ subs|length }}</div><div class="hint">每个订阅独立地址</div></div>
+  </div>
+  <div class="stat">
+    <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 12.5 9.5 18 20 6.5"/></svg></div>
+    <div><div class="label">已启用</div><div class="value">{{ subs|selectattr('enabled')|list|length }}</div><div class="hint">停用后地址立即失效</div></div>
+  </div>
+  <div class="stat">
+    <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8"/></svg></div>
+    <div><div class="label">可选频道</div><div class="value">{{ channels }}</div><div class="hint">来自当前发布清单</div></div>
+  </div>
+</div>
+
+{% if not subs %}
+<section class="panel">
+  <div class="panel-head"><h2>还没有订阅</h2></div>
+  <p class="muted">新建订阅并勾选要对外提供的源，保存后在列表里复制 M3U / EPG 地址。</p>
+  <div class="actions"><a role="button" class="primary sm" href="/admin/subscriptions/new">新建订阅</a></div>
+</section>
+{% else %}
+<section class="panel">
+  <div class="panel-head">
+    <h2>订阅列表</h2>
+    <span class="spacer"></span>
+    <span class="muted">地址可一键复制；地址含 token，请勿公开</span>
+  </div>
+  <div class="table-wrap">
+    <table class="compact sub-table">
+      <thead><tr>
+        <th>名称</th><th>Token</th><th>功能</th><th>来源限制</th>
+        <th>频道</th><th>状态</th><th class="op-col">操作</th>
+      </tr></thead>
+      <tbody>
+      {% for s in subs %}
+        <tr>
+          <td><a href="/admin/subscriptions/{{ s.id }}">{{ s.name }}</a></td>
+          <td>
+            <div class="token-cell">
+              <code>{{ s.token }}</code>
+            </div>
+          </td>
+          <td class="sub-features">
+            {% if s.enable_m3u %}<span class="pill ok">M3U</span>{% else %}<span class="pill">M3U 关</span>{% endif %}
+            {% if s.enable_epg %}<span class="pill ok">EPG ±{{ s.epg_days }}天</span>{% else %}<span class="pill">EPG 关</span>{% endif %}
+          </td>
+          <td class="mono cidr-cell">{{ s.cidrs or "允许所有" }}</td>
+          <td>{{ s.count }}</td>
+          <td>{% if s.enabled %}<span class="pill ok">启用</span>{% else %}<span class="pill bad">停用</span>{% endif %}</td>
+          <td>
+            <div class="row-actions">
+              {% if s.enable_m3u %}
+                <button class="ghost sm" type="button" data-copy="{{ s.m3u_url }}">复制 M3U</button>
+              {% endif %}
+              {% if s.enable_epg %}
+                <button class="ghost sm" type="button" data-copy="{{ s.epg_url }}">复制 EPG</button>
+              {% endif %}
+              <a role="button" class="ghost sm" href="/admin/subscriptions/{{ s.id }}">编辑</a>
+              <form method="post" action="/admin/subscriptions/{{ s.id }}/delete"
+                    onsubmit="return confirm('删除订阅「{{ s.name }}」后其地址立即失效，确定？')">
+                {{ csrf_field() }}
+                <button class="danger sm" type="submit">删除</button>
+              </form>
+            </div>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+
+{% endblock %}

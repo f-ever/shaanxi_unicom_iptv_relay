@@ -1,56 +1,67 @@
 {% extends "base.html" %}
 {% block title %}概览 · IPTV 中转服务{% endblock %}
+{% block heading %}概览{% endblock %}
+{% block subheading %}<div class="sub">服务状态与对外订阅</div>{% endblock %}
 {% block body %}
 
 {% if load_error %}
-<section>
-  <h2>上游暂不可用</h2>
-  <p class="muted">拉取频道列表失败：<code>{{ load_error }}</code></p>
-  <p class="muted">页面本身仍可用。请检查容器能否解析
-    <code>epg-cucc.live.gitv.tv</code>；恢复网络后到 <a href="{{ base }}/admin/channels">频道管理</a>
-    点「刷新上游」。</p>
-</section>
+<div class="flash error">
+  <b>上游暂不可用</b> — 拉取频道列表失败：<code>{{ load_error }}</code><br>
+  页面本身仍可用。请检查容器能否解析 <code>epg-cucc.live.gitv.tv</code>，
+  恢复后到 <a href="/admin/channels">频道管理</a> 刷新上游。
+</div>
 {% endif %}
 
-<div class="cards">
-  <div class="card">
-    <div class="k">频道数</div><div class="v">{{ channels }}</div>
-    <div class="s">去重后的可播频道</div>
-  </div>
-  <div class="card">
-    <div class="k">authToken</div>
-    <div class="v" style="font-size:14px">
-      {% if token.valid %}<span class="pill ok">可用</span>{% else %}<span class="pill bad">缺失</span>{% endif %}
+<div class="stat-grid">
+  <div class="stat">
+    <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8"/></svg></div>
+    <div>
+      <div class="label">频道数</div>
+      <div class="value">{{ channels }}</div>
+      <div class="hint">去重后的可播频道</div>
     </div>
-    <div class="s">签发于 {{ token.age if token.age is not none else "-" }} 秒前</div>
   </div>
-  <div class="card">
-    <div class="k">运行时长</div><div class="v">{{ (uptime // 3600) }}h {{ (uptime % 3600 // 60) }}m</div>
-    <div class="s">服务已就绪</div>
+  <div class="stat">
+    <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h16v10H4z"/><path d="M8 7V5h8v2"/><path d="M8 12h8M8 15h5"/></svg></div>
+    <div>
+      <div class="label">对外订阅</div>
+      <div class="value">{{ subscriptions }}</div>
+      <div class="hint">独立 token 与来源限制</div>
+    </div>
+  </div>
+  <div class="stat">
+    <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="8" cy="12" r="4"/><path d="M15 9h6v6h-6z"/></svg></div>
+    <div>
+      <div class="label">authToken</div>
+      <div class="value small">
+        {% if token.valid %}<span class="pill ok">可用</span>{% else %}<span class="pill bad">缺失</span>{% endif %}
+      </div>
+      <div class="hint">签发于 {{ token.age if token.age is not none else "-" }} 秒前</div>
+    </div>
+  </div>
+  <div class="stat">
+    <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg></div>
+    <div>
+      <div class="label">运行时长</div>
+      <div class="value">{{ (uptime // 3600) }}h {{ (uptime % 3600 // 60) }}m</div>
+      <div class="hint">服务已就绪</div>
+    </div>
   </div>
 </div>
 
-<section>
-  <h2>播放器订阅地址</h2>
-  <p><code>{{ base }}/playlist.m3u</code></p>
-  <p class="muted">Emby / Jellyfin / Kodi / tvheadend 均可直接添加。</p>
-  <div class="bar">
-    <a href="{{ base }}/playlist.m3u" target="_blank">打开清单</a>
-    <a href="{{ base }}/epg.xml" target="_blank">XMLTV 节目单</a>
-    <a href="{{ base }}/channels.json" target="_blank">频道 JSON</a>
-    <a href="/admin">进入设置</a>
+<section class="panel">
+  <div class="panel-head">
+    <h2>对外订阅</h2>
+    <span class="spacer"></span>
+    <a role="button" class="primary sm" href="/admin/subscriptions">管理订阅</a>
   </div>
-</section>
-
-<section>
-  <h2>接口</h2>
-  <p class="muted">
-    <code>/live/{chn}.m3u8</code> 直播 ·
-    <code>/replay/{chn}.m3u8?start=秒&amp;end=秒</code> 回看 ·
-    <code>/epg/{chn}?date=yyyyMMdd</code> 节目单 JSON ·
-    <code>/epg.xml?date=yyyyMMdd</code> XMLTV ·
-    <code>/healthz</code> 健康检查
-  </p>
+  <p class="muted">播放清单、直播/回看与 EPG XML 只能通过订阅地址访问，每个订阅有独立短 token、
+  来源 IP 白名单与频道范围；这些地址只在订阅管理里生成和复制。</p>
+  <div class="api-grid">
+    <div><b>M3U 订阅</b><div class="muted">清单内播放/回看地址均携带所属 token</div></div>
+    <div><b>EPG XML</b><div class="muted">按订阅配置的天数生成，同样受 token 与来源限制</div></div>
+    <div><b>来源限制</b><div class="muted">CIDR 为空或 0.0.0.0 允许所有；Web 界面另有全局白名单</div></div>
+  </div>
 </section>
 
 {% endblock %}

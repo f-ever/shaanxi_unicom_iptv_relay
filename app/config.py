@@ -25,6 +25,8 @@ DEFAULTS: dict[str, str] = {
     "default_chn": "G_CCTV-1-HQ",
     "auth_token": "",
     "source_priority": "4K,HQ,CQ",
+    # Web 访问控制
+    "web_allow_cidrs": "",
 }
 
 # ---- 设置项展示（label / 说明）----
@@ -45,6 +47,9 @@ FIELDS: dict[str, tuple[str, str]] = {
     "auth_token": ("备用 authToken", "留空即自动签发；应急时可手填"),
     "source_priority": ("默认源优先级",
                         "台名/编号里出现的关键字，靠前优先，逗号分隔；默认 4K,HQ,CQ"),
+    "web_allow_cidrs": ("Web 访问来源（CIDR）",
+                        "管理界面/首页的 IP 白名单，每行或逗号分隔；留空、0.0.0.0 或 0.0.0.0/0 允许所有。"
+                        + "/healthz、/static、/logo 与 /sub 订阅接口不受影响"),
 }
 
 GROUPS: list[tuple[str, list[str]]] = [
@@ -52,6 +57,7 @@ GROUPS: list[tuple[str, list[str]]] = [
     ("直播 / 回看", ["partner", "cdn_live", "cdn_tvod", "epg_host"]),
     ("鉴权", ["playauth_host", "user_token", "default_chn", "auth_token"]),
     ("频道", ["source_priority"]),
+    ("Web 访问控制", ["web_allow_cidrs"]),
 ]
 
 KEYS: list[str] = list(DEFAULTS)

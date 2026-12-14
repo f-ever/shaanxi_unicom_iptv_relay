@@ -3,7 +3,7 @@
 import re
 import threading
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import TypedDict
 
 from . import cache
@@ -14,15 +14,36 @@ from . import store
 # 码率排序（数字越大越清晰）
 RATE_RANK: dict[str, int] = {"8M": 3, "4M": 2, "2M": 1, "default": 1, "": 0}
 
-# 预排序用的卫视顺序（未列出的按名称排在后面）
-SATELLITE: list[str] = [
-    "北京卫视", "天津卫视", "东方卫视", "江苏卫视", "浙江卫视", "湖南卫视",
-    "安徽卫视", "山东卫视", "湖北卫视", "河南卫视", "江西卫视", "福建东南",
-    "广东卫视", "广西卫视", "四川卫视", "重庆卫视", "贵州卫视", "云南卫视",
-    "陕西卫视", "甘肃卫视", "宁夏卫视", "青海卫视", "新疆卫视", "西藏卫视",
-    "内蒙古卫视", "黑龙江卫视", "吉林卫视", "辽宁卫视", "河北卫视", "山西卫视",
-    "海南卫视", "深圳卫视", "厦门卫视", "兵团卫视", "三沙卫视", "延边卫视",
-]
+# 排序规则：每行一条正则，按行号分组，组内按自然语言（数字大小）排序
+DEFAULT_SORT_RULES = "CCTV\n卫视\nCGTN"
+
+
+def sort_rules_text() -> str:
+    # 直接读库，保存后下一轮排序立即生效（不走 settings 的 5 秒缓存）
+    return store.get_setting("sort_rules", DEFAULT_SORT_RULES)
+
+
+def _sort_patterns() -> list[re.Pattern[str]]:
+    pats: list[re.Pattern[str]] = []
+    for raw in sort_rules_text().splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            pats.append(re.compile(line))
+        except re.error:
+            continue
+    return pats
+
+
+def natural_key(name: str) -> tuple[tuple[int, object], ...]:
+    """自然排序键：连续数字按数值比较，文本按不区分大小写比较。"""
+    key: list[tuple[int, object]] = []
+    for part in re.split(r"(\d+)", name.strip()):
+        if not part:
+            continue
+        key.append((0, int(part)) if part.isdigit() else (1, part.casefold()))
+    return tuple(key)
 
 DEFAULT_RULES: list[dict[str, object]] = [
     {"pattern": r"\s*(高清|超清|标清)\s*$", "replacement": "", "enabled": 1},
@@ -44,14 +65,13 @@ class SourceRow(TypedDict):
     replay: bool
     enabled: int
     primary: int
-    sort: int
 
 
 class StationRow(TypedDict):
     name: str
+    raw: str
     sources: list[SourceRow]
     best: SourceRow | None
-    order: int
     enabled: bool
 
 
@@ -122,10 +142,14 @@ def _quality(group: iptv.ChannelGroup) -> tuple[str, list[str], int]:
 
 def sources() -> list[SourceRow]:
     """上游源 + 本地规则/偏好，逐条列出。"""
+    return _sources_from(iptv.channels())
+
+
+def _sources_from(groups: Iterable[iptv.ChannelGroup]) -> list[SourceRow]:
     prefs = store.channel_prefs()
     rules = store.rules()
     out: list[SourceRow] = []
-    for g in iptv.channels():
+    for g in groups:
         code = (g.get("chnCode") or "").strip()
         if not code:
             continue
@@ -153,7 +177,6 @@ def sources() -> list[SourceRow]:
             "replay": g.get("forbidReplay") != "1",
             "enabled": int(p.get("enabled", 1)),
             "primary": int(p.get("primary", 0)),
-            "sort": int(p.get("sort", 0)),
         })
     return out
 
@@ -202,15 +225,17 @@ def replay_availability(codes: Iterable[str], date: str = "",
     return out
 
 
-def stations() -> list[StationRow]:
-    """按（规则后的）台名分组；组内按清晰度降序。"""
-    global _snap_items, _snap_ts
-    now = time.time()
-    if _snap_items is not None and now - _snap_ts < _SNAP_TTL:
-        return _snap_items
+def _rule_bucket(name: str, pats: list[re.Pattern[str]]) -> int:
+    for idx, pat in enumerate(pats):
+        if pat.search(name):
+            return idx
+    return len(pats)
 
+
+def _stations_from(rows: Iterable[SourceRow]) -> list[StationRow]:
+    """按（规则后的）台名分组；组内按清晰度降序，台顺序由排序规则决定。"""
     groups: dict[str, list[SourceRow]] = {}
-    for s in sources():
+    for s in rows:
         groups.setdefault(s["station"], []).append(s)
     out: list[StationRow] = []
     for name, items in groups.items():
@@ -221,15 +246,65 @@ def stations() -> list[StationRow]:
         best = prim or next((x for x in items if x["enabled"]), None)
         out.append({
             "name": name,
+            "raw": items[0]["raw"] if items else name,
             "sources": items,
             "best": best,
-            "order": min(x["sort"] for x in items) if items else 0,
             "enabled": best is not None,
         })
-    out.sort(key=lambda st: (st["order"], st["name"]))
+
+    pats = _sort_patterns()
+    # 排序规则始终生效：按上游原始台名分组，组内自然排序
+    out.sort(key=lambda st: (_rule_bucket(st["raw"], pats), natural_key(st["raw"])))
+    return out
+
+
+def stations() -> list[StationRow]:
+    """从上游（本地缓存）重建并缓存站列表。"""
+    global _snap_items, _snap_ts
+    now = time.time()
+    if _snap_items is not None and now - _snap_ts < _SNAP_TTL:
+        return _snap_items
+    out = _stations_from(sources())
     _snap_items = out
     _snap_ts = now
     return out
+
+
+def _apply_prefs_to_rows(rows: list[SourceRow]) -> None:
+    prefs = store.channel_prefs()
+    rules = store.rules()
+    for s in rows:
+        base = apply_rules(s["raw"], rules)
+        p = prefs.get(s["code"], {"name": "", "enabled": 1, "primary": 0})
+        custom = str(p.get("name") or "").strip()
+        s["name"] = custom or base or s["code"]
+        s["station"] = s["name"]
+        s["enabled"] = int(p.get("enabled", 1) or 0)
+        s["primary"] = int(p.get("primary", 0) or 0)
+
+
+def rebuild_cached() -> int:
+    """用当前内存快照重建名称/发布与排序，不访问上游。"""
+    global _snap_items, _snap_ts
+    if _snap_items is None:
+        rows = sources()             # 无快照时才读上游缓存（通常已缓存 30 分钟）
+    else:
+        rows = [s for st in _snap_items for s in st["sources"]]
+        _apply_prefs_to_rows(rows)
+    _snap_items = _stations_from(rows)
+    _snap_ts = time.time()
+    return len(_snap_items)
+
+
+def reorder_snapshot() -> int:
+    """只按当前排序规则重排内存快照，不访问上游、不重新分组。"""
+    global _snap_items, _snap_ts
+    if _snap_items is None:
+        return 0
+    rows = [s for st in _snap_items for s in st["sources"]]
+    _snap_items = _stations_from(rows)
+    _snap_ts = time.time()
+    return len(_snap_items)
 
 
 def stations_fast() -> list[StationRow]:
@@ -269,6 +344,14 @@ def _publish(sts: Iterable[StationRow]) -> list[PublishedChannel]:
     return out
 
 
+def known(code: str) -> bool:
+    """该源是否存在于当前清单（不要求已发布，供后台预览）。"""
+    sts = stations_fast()
+    if not sts:
+        sts = stations()
+    return any(s["code"] == code for st in sts for s in st["sources"])
+
+
 def allowed(code: str) -> bool:
     """该源是否被勾选发布（同台其它源的勾选状态不影响它）。"""
     for st in stations():
@@ -277,47 +360,74 @@ def allowed(code: str) -> bool:
     return False
 
 
-# ---------------- 预排序 ----------------
+# ---------------- 增量刷新上游 ----------------
 
-def _rank_of(name: str) -> int:
-    n = name.strip()
-    m = re.match(r"^CCTV[- ]?(\d+)\s*(\+)?", n, re.I)
-    if m:
-        return 1000 + int(m.group(1)) * 10 + (5 if m.group(2) else 0)
-    if re.match(r"^CCTV[- ]?4K", n, re.I):
-        return 1090
-    if re.match(r"^CCTV[- ]?8K", n, re.I):
-        return 1091
-    if n in SATELLITE:
-        return 2000 + SATELLITE.index(n) * 10
-    if n.endswith("卫视"):
-        return 2500
-    if n.startswith("CGTN"):
-        return 2600
-    return 3000
+_refresh_lock = threading.Lock()
 
 
-def presort(sts: Iterable[StationRow] | None = None) -> int:
-    """按 CCTV → 卫视 → 其他 给每个台排号，写回其所有源。
+def refresh_upstream(report: Callable[[int, str], None] | None = None) -> dict[str, int]:
+    """从上游增量刷新源清单。
 
-    传入快照时不触发上游请求（管理页用）；不传则按需拉取。
+    - 保留本地自定义名称、发布勾选等设置
+    - 新增源默认不发布；若是全新出现的台，则默认发布其最佳源
+    - 上游已消失的源删除其本地设置
     """
-    ranked: list[tuple[int, str, StationRow]] = []
-    for st in (sts if sts is not None else stations()):
-        ranked.append((_rank_of(st["name"]), st["name"], st))
-    ranked.sort(key=lambda x: (x[0], x[1]))
-    items: list[dict[str, object]] = []
-    for i, (_, _, st) in enumerate(ranked):
-        for s in st["sources"]:
-            items.append({"code": s["code"], "sort": (i + 1) * 10})
-    store.put_channel_prefs(items)
-    invalidate()
-    return len(items)
+    def say(pct: int, stage: str) -> None:
+        if report is not None:
+            report(pct, stage)
 
+    with _refresh_lock:
+        old_sts = stations_fast()
+        old_sources = [s for st in old_sts for s in st["sources"]]
+        # 进程刚启动、内存快照为空时，用已持久化的偏好作为“旧清单”，
+        # 避免把已有源当成新增而重置发布勾选。
+        old_codes = ({s["code"] for s in old_sources}
+                     or set(store.channel_prefs()))
+        old_stations = {st["name"] for st in old_sts}
 
-def set_order(codes: Iterable[str], order: int) -> None:
-    store.put_channel_prefs([{"code": c, "sort": order} for c in codes])
-    invalidate()
+        say(10, "拉取上游频道列表")
+        groups = iptv.channels(force=True)
+        say(35, "解析并比对源清单")
+        rows = _sources_from(groups)
+        by_code = {r["code"]: r for r in rows}
+        new_codes = set(by_code)
+        added = sorted(new_codes - old_codes)
+        removed = sorted(old_codes - new_codes)
+        if not old_stations:
+            old_stations = {r["station"] for r in rows if r["code"] in old_codes}
+
+        # 全新出现的台：默认发布优先级最高的源；已有台的新增源保持未发布
+        new_stations = {r["station"] for r in rows if r["code"] in added} - old_stations
+        best: dict[str, str] = {}
+        for code in added:
+            row = by_code[code]
+            if row["station"] not in new_stations:
+                continue
+            cur = best.get(row["station"])
+            if cur is None or (-row["priority"], -row["rank"], code) < (
+                    -by_code[cur]["priority"], -by_code[cur]["rank"], cur):
+                best[row["station"]] = code
+        enabled = set(best.values())
+
+        say(70, "增量写入设置")
+        if added:
+            store.put_channel_prefs([
+                {"code": code, "enabled": 1 if code in enabled else 0}
+                for code in added])
+        if removed:
+            _ = store.delete_channel_prefs(removed)
+
+        invalidate()
+        say(85, "重建频道与发布清单")
+        sts = stations()
+        pub = publish()
+        return {
+            "added": len(added),
+            "removed": len(removed),
+            "kept": len(old_codes & new_codes),
+            "stations": len(sts),
+            "channels": len(pub),
+        }
 
 
 # 发布默认值版本：升级后对老库做一次「每台保留默认源」的收敛，
@@ -342,12 +452,12 @@ def _apply_default_publish() -> bool:
     if not items:
         return False
     store.put_channel_prefs(items)
-    invalidate()
+    _ = rebuild_cached()               # 首轮也直接生成快照，页面无需等待
     return True
 
 
 def ensure_seeded() -> None:
-    """首次/升级：默认去后缀规则 + 预排序 + 每台收敛到一个默认发布源。"""
+    """首次/升级：默认去后缀规则 + 排序规则生效 + 每台一个默认发布源。"""
     global _seeded
     if _seeded:
         return
@@ -356,9 +466,8 @@ def ensure_seeded() -> None:
             return
         if not store.rules():
             store.replace_rules(DEFAULT_RULES)
-        if not store.channel_prefs():
-            _ = presort()
-        if store.get_setting("channels_publish_version") != _PUBLISH_VERSION:
+        if (not store.channel_prefs()
+                or store.get_setting("channels_publish_version") != _PUBLISH_VERSION):
             if _apply_default_publish():
                 store.put_setting("channels_publish_version", _PUBLISH_VERSION)
         _seeded = True
@@ -367,22 +476,44 @@ def ensure_seeded() -> None:
 # ---------------- XMLTV（按发布清单，节目走持久化缓存） ----------------
 
 def xmltv(date: str = "", days: int | str = 1, base: str = "",
-          concurrency: int = 8) -> str:
-    """生成 XMLTV。节目单来自 SQLite 缓存，缺失/过期才访问上游。"""
+          concurrency: int = 8, codes: Iterable[str] | None = None) -> str:
+    """生成 XMLTV。节目单来自 SQLite 缓存，缺失/过期才访问上游。
+
+    days 表示「当前时间前后各 N 天」（含今天，共 2N+1 个自然日）；
+    输出只保留落在该时间窗口内的节目，已结束但在窗口内的节目会保留。
+    codes 不为 None 时只输出订阅选中的源（仍以发布清单顺序为准）。
+    """
     ensure_seeded()
     span = max(1, min(int(days or 1), 7))
-    anchor = (date or "").strip() or time.strftime("%Y%m%d")
-    try:
-        t0 = time.mktime(time.strptime(anchor, "%Y%m%d"))
-    except ValueError:
-        t0 = time.time()
-    dates = [time.strftime("%Y%m%d", time.localtime(t0 - i * 86400))
-             for i in range(span - 1, -1, -1)]
+    now = time.time()
+    center = now
+    anchor = (date or "").strip()
+    if anchor:
+        try:
+            center = time.mktime(time.strptime(anchor, "%Y%m%d")) + now % 86400
+        except ValueError:
+            center = now
+    win_start = center - span * 86400
+    win_end = center + span * 86400
+
+    cursor = time.mktime(time.strptime(
+        time.strftime("%Y%m%d", time.localtime(win_start)), "%Y%m%d"))
+    last_day = time.strftime("%Y%m%d", time.localtime(win_end))
+    dates: list[str] = []
+    while True:
+        day = time.strftime("%Y%m%d", time.localtime(cursor))
+        dates.append(day)
+        if day >= last_day:
+            break
+        cursor += 86400
 
     from concurrent.futures import ThreadPoolExecutor
     from xml.sax.saxutils import escape
 
     chans = publish()
+    if codes is not None:
+        allow = set(codes)
+        chans = [c for c in chans if c["code"] in allow]
     tz = time.strftime("%z") or "+0800"
 
     def fmt(ts: int) -> str:
@@ -411,9 +542,18 @@ def xmltv(date: str = "", days: int | str = 1, base: str = "",
             lines.append('    <icon src="%s"/>' % escape(logo))
         lines.append("  </channel>")
     for ch in chans:
+        seen: set[tuple[int, int, str]] = set()
         for p in sorted(day_of.get(ch["code"], []), key=lambda x: x["start"]):
+            if p["end"] <= win_start or p["start"] >= win_end:
+                continue
+            key = (p["start"], p["end"], p["title"])
+            if key in seen:
+                continue
+            seen.add(key)
+            start = max(p["start"], int(win_start))
+            end = min(p["end"], int(win_end))
             lines.append('  <programme channel="%s" start="%s" stop="%s">'
-                         % (escape(ch["code"]), fmt(p["start"]), fmt(p["end"])))
+                         % (escape(ch["code"]), fmt(start), fmt(end)))
             lines.append("    <title>%s</title>" % escape(p["title"]))
             lines.append("  </programme>")
     lines.append("</tv>")

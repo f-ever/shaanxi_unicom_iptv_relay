@@ -1,45 +1,50 @@
 {% extends "base.html" %}
 {% block title %}账号 · IPTV 中转服务{% endblock %}
+{% block heading %}账号与安全{% endblock %}
+{% block subheading %}<div class="sub">修改后其他设备上的登录立即失效</div>{% endblock %}
 {% block body %}
 
-<section style="max-width:560px">
-  <h2>管理账号</h2>
-  {% if not auth_enabled %}
-    <div class="flash error">当前已通过环境变量 <code>IPTV_NO_AUTH</code> 关闭登录校验；
-    这里改的密码在重新启用后生效。</div>
-  {% endif %}
-  {% if must_change %}
-    <div class="flash error">你还在使用初始密码，请立即修改。</div>
-  {% endif %}
-  <form method="post">
-    {{ csrf_field() }}
-    <div class="grid">
-      <label>
-        <span>当前密码</span>
-        <input type="password" name="current" autocomplete="current-password" required>
-        <em>修改账号或密码都需要验证当前密码</em>
-      </label>
-      <label>
-        <span>账号</span>
-        <input type="text" name="username" value="{{ username }}"
-               autocapitalize="off" spellcheck="false">
-      </label>
-      <label>
-        <span>新密码</span>
-        <input type="password" name="password" autocomplete="new-password"
-               placeholder="留空表示不修改">
-        <em>至少 8 位</em>
-      </label>
-      <label>
-        <span>确认新密码</span>
-        <input type="password" name="confirm" autocomplete="new-password">
-      </label>
-    </div>
-    <div class="bar">
-      <button class="primary" type="submit">保存</button>
-      <span class="muted">保存后其他设备上的登录会话全部失效。</span>
-    </div>
-  </form>
-</section>
+{% if not auth_enabled %}
+  <div class="flash error">当前已通过环境变量 <code>IPTV_NO_AUTH</code> 关闭登录校验；
+  这里改的密码在重新启用后生效。</div>
+{% endif %}
+{% if must_change %}
+  <div class="flash error">你还在使用初始密码，请立即修改。</div>
+{% endif %}
+
+<div class="auth-wrap" style="max-width:680px">
+  <section class="panel">
+    <div class="panel-head"><h2>管理账号</h2></div>
+    <form method="post">
+      {{ csrf_field() }}
+      <div class="field-grid">
+        <label class="field">
+          <span>当前密码</span>
+          <input type="password" name="current" autocomplete="current-password" required>
+          <em>修改账号或密码都需要验证当前密码</em>
+        </label>
+        <label class="field">
+          <span>账号</span>
+          <input type="text" name="username" value="{{ username }}"
+                 autocapitalize="off" spellcheck="false">
+        </label>
+        <label class="field">
+          <span>新密码</span>
+          <input type="password" name="password" autocomplete="new-password"
+                 placeholder="留空表示不修改">
+          <em>至少 8 位</em>
+        </label>
+        <label class="field">
+          <span>确认新密码</span>
+          <input type="password" name="confirm" autocomplete="new-password">
+        </label>
+      </div>
+      <div class="actions">
+        <button class="primary" type="submit">保存</button>
+        <span class="muted">保存后其他设备上的登录会话全部失效</span>
+      </div>
+    </form>
+  </section>
+</div>
 
 {% endblock %}

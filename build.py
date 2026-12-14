@@ -39,15 +39,17 @@ def main() -> None:
     onefile = cast(bool, args.onefile)
     no_clean = cast(bool, args.no_clean)
 
-    # Flask 按包的 __file__ 找 templates，打包后同样是 _MEIPASS/app/templates
+    # Flask 按包的 __file__ 找 templates/static，打包后同样是 _MEIPASS/app/...
     sep = ";" if os.name == "nt" else ":"
     data = os.path.join(ROOT, "app", "templates") + sep + "app/templates"
+    static = os.path.join(ROOT, "app", "static") + sep + "app/static"
 
     cmd = [
         os.path.join(ROOT, "run.py"),
         "--noconfirm",
         "--name", name,
         "--add-data", data,
+        "--add-data", static,
         "--paths", ROOT,
         "--hidden-import", "app.web",
         "--distpath", os.path.join(ROOT, "dist"),

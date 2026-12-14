@@ -8,7 +8,7 @@ import logging
 import threading
 import time
 
-from . import cache, channels as chm, iptv
+from . import cache, channels as chm, store
 
 log = logging.getLogger(__name__)
 
@@ -38,10 +38,9 @@ def _tick() -> None:
     global _last_ch, _last_rp, _last_epg, _last_logo, _logo_ready
     now = time.time()
 
-    if now - _last_ch >= 900:                       # 上游频道列表，15 分钟
+    if now - _last_ch >= 900:                       # 上游源增量刷新，15 分钟
         try:
-            _ = iptv.channels(force=True)
-            chm.invalidate()
+            _ = chm.refresh_upstream()
         except Exception as e:
             log.warning("刷新上游频道失败：%s", e)
         _last_ch = now
@@ -62,11 +61,17 @@ def _tick() -> None:
             log.warning("刷新回看统计失败：%s", e)
         _last_rp = now
 
-    if now - _last_epg >= 300:                      # 今天起 3 天节目单
+    if now - _last_epg >= 300:                      # 前后 N 天节目单（按订阅最大天数）
         try:
+            try:
+                wanted = [s["epg_days"] for s in store.sub_list()
+                          if s["enabled"] and s["enable_epg"]]
+            except Exception:
+                wanted = []
+            radius = max(1, min(max(wanted, default=2), 7))
             dates = [time.strftime("%Y%m%d", time.localtime(now + i * 86400))
-                     for i in (0, 1, 2)]
-            _ = cache.prefetch(codes, dates, limit=80)
+                     for i in range(-radius, radius + 1)]
+            _ = cache.prefetch(codes, dates, limit=120)
             _ = cache.prune(8)
         except Exception as e:
             log.warning("预取 EPG 失败：%s", e)

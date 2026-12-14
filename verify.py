@@ -31,9 +31,18 @@ def check_storage() -> None:
 
 def check_admin() -> None:
     client = app.test_client()
-    for path in ("/", "/admin", "/healthz", "/playlist.m3u"):
+    for path in ("/", "/admin", "/admin/subscriptions", "/healthz"):
         r = client.get(path)
-        print("GET %-14s %s" % (path, r.status_code))
+        print("GET %-20s %s" % (path, r.status_code))
+    r = client.get("/playlist.m3u")                  # 旧公开地址现在应 404
+    print("GET %-20s %s（公开地址应为 404）" % ("/playlist.m3u", r.status_code))
+    subs = store.sub_list()
+    if subs:
+        token = subs[0]["token"]
+        r = client.get("/sub/%s/playlist.m3u" % token)
+        print("GET %-20s %s" % ("/sub/<token>/playlist.m3u", r.status_code))
+    else:
+        print("尚无订阅：到 /admin/subscriptions 新建后可用订阅地址")
     r = client.post("/admin/save", data={"account": settings.get("account")})
     print("POST /admin/save  %s -> %s" % (r.status_code, r.headers.get("Location", "")))
 

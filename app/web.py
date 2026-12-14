@@ -1,13 +1,15 @@
 """Flask 路由：对外播放接口 + 管理界面。"""
 
+import ipaddress
 import os
+import re
 import secrets
 import time
 from datetime import timedelta
 from typing import cast
 
-from flask import (Flask, Response, flash, jsonify, redirect, render_template,
-                   request, send_file, session, url_for)
+from flask import (Flask, Response, abort, flash, jsonify, redirect,
+                   render_template, request, send_file, session, url_for)
 from flask.typing import ResponseReturnValue
 from markupsafe import Markup
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -56,44 +58,167 @@ def _chn_list_safe() -> tuple[list[chm.PublishedChannel], str]:
         return [], "%s: %s" % (type(e).__name__, e)
 
 
-# ---------------- 对外接口 ----------------
-
 @app.route("/")
 def index() -> str:
     base = request.url_root.rstrip("/")
     chans, load_error = _chn_list_safe()
     return render_template("index.html", base=base, channels=len(chans),
+                           subscriptions=len(store.sub_list()),
                            load_error=load_error,
                            uptime=int(time.time() - START_AT),
                            token=token_store.status())
 
 
-@app.route("/playlist.m3u")
-def playlist() -> ResponseReturnValue:
-    base = request.url_root.rstrip("/")
+# ---------------- 对外订阅（所有对外接口必须带订阅 token） ----------------
+
+def _sub_base() -> str:
+    return request.url_root.rstrip("/")
+
+
+def _publish_for_sub() -> list[chm.PublishedChannel]:
+    try:
+        return _chn_list()
+    except Exception as e:
+        app.logger.warning("订阅取发布清单失败，用内存快照：%s", e)
+        return chm.publish_cached()
+
+
+def _sub_publish(row: store.SubRow) -> list[chm.PublishedChannel]:
+    """订阅勾选的频道（台）∩ 当前发布清单；输出这些频道已发布的所有源。"""
+    pub = _publish_for_sub()
+    by_code = {c["code"]: c["group"] for c in pub}
+    names = {by_code.get(v, v) for v in store.sub_selected(row)}
+    return [c for c in pub if c["group"] in names]
+
+
+def _station_options(pub: list[chm.PublishedChannel]) -> list[tuple[str, int]]:
+    """发布清单按台聚合：(台名, 已发布源数)，保持发布顺序。"""
+    counts: dict[str, int] = {}
+    order: list[str] = []
+    for c in pub:
+        name = c["group"]
+        if name not in counts:
+            counts[name] = 0
+            order.append(name)
+        counts[name] += 1
+    return [(name, counts[name]) for name in order]
+
+
+def _selected_stations(row: store.SubRow | None,
+                       pub: list[chm.PublishedChannel]) -> set[str]:
+    """订阅已选台名；兼容旧版保存的源 code。"""
+    if row is None:
+        return {c["group"] for c in pub}
+    by_code = {c["code"]: c["group"] for c in pub}
+    return {by_code.get(v, v) for v in store.sub_selected(row)}
+
+
+def _cidr_allowed(cidrs: str, ip: str) -> bool:
+    """CIDR 白名单；空 / 0.0.0.0 / 0.0.0.0/0 / ::/0 表示允许所有来源。"""
+    items = [x.strip() for x in cidrs.replace(",", "\n").splitlines() if x.strip()]
+    if not items:
+        return True
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    for item in items:
+        if item in ("0.0.0.0", "0.0.0.0/0", "::/0"):
+            return True
+        try:
+            net = ipaddress.ip_network(item, strict=False)
+        except ValueError:
+            continue
+        if addr.version == net.version and addr in net:
+            return True
+    return False
+
+
+def _invalid_cidrs(cidrs: str) -> list[str]:
+    bad: list[str] = []
+    for raw in cidrs.replace(",", "\n").splitlines():
+        item = raw.strip()
+        if not item or item in ("0.0.0.0", "0.0.0.0/0", "::/0"):
+            continue
+        try:
+            _ = ipaddress.ip_network(item, strict=False)
+        except ValueError:
+            bad.append(item)
+    return bad
+
+
+def _sub_load(token: str, feature: str = "") -> tuple[store.SubRow | None, Response | None]:
+    row = store.sub_by_token(token)
+    if not row or not row["enabled"]:
+        return None, Response("subscription not found", status=404)
+    if feature == "m3u" and not row["enable_m3u"]:
+        return None, Response("m3u disabled", status=404)
+    if feature == "epg" and not row["enable_epg"]:
+        return None, Response("epg disabled", status=404)
+    if not _cidr_allowed(row["cidrs"], request.remote_addr or ""):
+        return None, Response("ip not allowed", status=403)
+    return row, None
+
+
+# Web 界面来源限制：健康检查、静态资源、台标与订阅接口不受影响
+_WEB_OPEN_PATHS = ("/healthz",)
+_WEB_OPEN_PREFIXES = ("/sub/", "/static/", "/logo/")
+
+
+@app.before_request
+def _guard_web_cidr() -> Response | None:
+    path = request.path
+    if path in _WEB_OPEN_PATHS or path.startswith(_WEB_OPEN_PREFIXES):
+        return None
+    cidrs = settings.get("web_allow_cidrs")
+    if _cidr_allowed(cidrs, request.remote_addr or ""):
+        return None
+    return Response("Web 访问来源受限（请检查设置里的 Web 访问白名单）", status=403)
+
+
+
+def _sub_playlist(row: store.SubRow) -> ResponseReturnValue:
+    base = _sub_base()
+    sbase = base + "/sub/" + row["token"]
     mode = (request.args.get("catchup") or "emby").lower()
     try:
-        chans = _chn_list()
+        chans = _sub_publish(row)
     except Exception as e:
-        app.logger.warning("生成清单失败：%s", e)
+        app.logger.warning("生成订阅清单失败：%s", e)
         return Response("upstream unavailable", status=502)
-    # url-tvg 与 x-tvg-url 两种写法都给，兼容不同播放器
-    lines = ['#EXTM3U url-tvg="%s/epg.xml" x-tvg-url="%s/epg.xml"' % (base, base)]
+    lines = ['#EXTM3U url-tvg="%s/epg.xml" x-tvg-url="%s/epg.xml"' % (sbase, sbase)]
     for ch in chans:
         extra = ""
         if mode != "none":
-            # Kodi/TVBox 等客户端用；Emby/Jellyfin 会忽略该标签
+            # catchup-source 里的 ${(b)...} 是 Kodi/TVBox 的时间模板，Emby 会忽略
             extra = (' catchup="default" catchup-days="6" catchup-source="%s/replay/%s.m3u8?start=${(b)yyyyMMddHHmmss}&end=${(e)yyyyMMddHHmmss}"'
-                     % (base, ch["code"]))
+                     % (sbase, ch["code"]))
         lines.append('#EXTINF:-1 tvg-id="%s" tvg-name="%s" tvg-logo="%s" group-title="%s"%s,%s'
                      % (ch["code"], ch["name"], cache.logo_local(ch["logo"], base),
                         ch["group"], extra, ch["name"]))
-        lines.append("%s/live/%s.m3u8" % (base, ch["code"]))
+        lines.append("%s/live/%s.m3u8" % (sbase, ch["code"]))
     return Response("\n".join(lines) + "\n", mimetype="application/vnd.apple.mpegurl")
 
 
-@app.route("/live/<chn>.m3u8")
-def live(chn: str) -> ResponseReturnValue:
+@app.route("/sub/<token>/playlist.m3u")
+def sub_playlist(token: str) -> ResponseReturnValue:
+    row, deny = _sub_load(token, "m3u")
+    if deny is not None:
+        return deny
+    if row is None:
+        return Response(status=404)
+    return _sub_playlist(row)
+
+
+@app.route("/sub/<token>/live/<chn>.m3u8")
+def sub_live(token: str, chn: str) -> ResponseReturnValue:
+    row, deny = _sub_load(token, "m3u")
+    if deny is not None:
+        return deny
+    if row is None:
+        return Response(status=404)
+    if chn not in {c["code"] for c in _sub_publish(row)}:
+        return Response("channel not subscribed", status=404)
     chm.ensure_seeded()
     if not chm.allowed(chn):
         return Response("channel disabled", status=404)
@@ -103,8 +228,15 @@ def live(chn: str) -> ResponseReturnValue:
     return Response(m, mimetype="application/vnd.apple.mpegurl")
 
 
-@app.route("/replay/<chn>.m3u8")
-def replay(chn: str) -> ResponseReturnValue:
+@app.route("/sub/<token>/replay/<chn>.m3u8")
+def sub_replay(token: str, chn: str) -> ResponseReturnValue:
+    row, deny = _sub_load(token, "m3u")
+    if deny is not None:
+        return deny
+    if row is None:
+        return Response(status=404)
+    if chn not in {c["code"] for c in _sub_publish(row)}:
+        return Response("channel not subscribed", status=404)
     chm.ensure_seeded()
     if not chm.allowed(chn):
         return Response("channel disabled", status=404)
@@ -115,9 +247,15 @@ def replay(chn: str) -> ResponseReturnValue:
     return Response(m, mimetype="application/vnd.apple.mpegurl")
 
 
-@app.route("/epg/<chn>")
-def epg(chn: str) -> ResponseReturnValue:
-    """单频道日节目单：走 SQLite 缓存，缺省今天，字段为归一化后的节目列表。"""
+@app.route("/sub/<token>/epg/<chn>")
+def sub_epg(token: str, chn: str) -> ResponseReturnValue:
+    row, deny = _sub_load(token, "epg")
+    if deny is not None:
+        return deny
+    if row is None:
+        return Response(status=404)
+    if chn not in {c["code"] for c in _sub_publish(row)}:
+        return Response("channel not subscribed", status=404)
     day = (request.args.get("date", "") or "").strip() or time.strftime("%Y%m%d")
     try:
         progs = cache.programs(chn, day)
@@ -127,13 +265,19 @@ def epg(chn: str) -> ResponseReturnValue:
     return jsonify({"code": "A000000", "date": day, "programs": progs})
 
 
-@app.route("/epg.xml")
-def epg_xml() -> ResponseReturnValue:
+@app.route("/sub/<token>/epg.xml")
+def sub_epg_xml(token: str) -> ResponseReturnValue:
+    row, deny = _sub_load(token, "epg")
+    if deny is not None:
+        return deny
+    if row is None:
+        return Response(status=404)
+    days = max(1, min(int(row["epg_days"] or 2), 7))
     try:
-        xml = chm.xmltv(request.args.get("date", ""), request.args.get("days", "1"),
-                        request.url_root.rstrip("/"))
+        codes = [c["code"] for c in _sub_publish(row)]
+        xml = chm.xmltv("", days, _sub_base(), codes=codes)
     except Exception as e:
-        app.logger.warning("生成 XMLTV 失败：%s", e)
+        app.logger.warning("生成订阅 XMLTV 失败：%s", e)
         return Response("upstream unavailable", status=502)
     return Response(xml, mimetype="application/xml")
 
@@ -154,15 +298,6 @@ def logo(name: str) -> ResponseReturnValue:
     return send_file(path, conditional=True, etag=sha[:16], max_age=3600)
 
 
-@app.route("/channels.json")
-def channels_json() -> ResponseReturnValue:
-    try:
-        return jsonify(_chn_list())
-    except Exception as e:
-        app.logger.warning("导出频道 JSON 失败：%s", e)
-        return jsonify({"error": "upstream unavailable", "detail": str(e)}), 502
-
-
 @app.route("/healthz")
 def healthz() -> ResponseReturnValue:
     """进程级存活检查：只读本地状态，不访问上游，避免上游/DNS 异常时健康检查失败。"""
@@ -172,6 +307,18 @@ def healthz() -> ResponseReturnValue:
         "token_age": t["age"],
         "uptime": int(time.time() - START_AT),
     })
+
+
+# ---------------- 后台单源 m3u 预览 ----------------
+
+@app.route("/admin/stream/<chn>.m3u8")
+def admin_play_stream(chn: str) -> ResponseReturnValue:
+    if not chm.known(chn):
+        return Response("channel not found", status=404)
+    m3u = iptv.live_m3u8(chn)
+    if not m3u:
+        return Response("upstream error", status=502)
+    return Response(m3u, mimetype="application/vnd.apple.mpegurl")
 
 
 # ---------------- 管理界面 ----------------
@@ -221,7 +368,10 @@ def _security_headers(resp: Response) -> Response:
     if request.path.startswith("/admin"):
         resp.headers["Cache-Control"] = "no-store"
         resp.headers["Content-Security-Policy"] = (
-            "default-src 'self'; img-src 'self' http: https: data:; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'")
+            "default-src 'self'; img-src 'self' http: https: data:; "
+            "media-src 'self' blob: http: https:; "
+            "connect-src 'self' http: https:; "
+            "style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'")
     return resp
 
 
@@ -250,6 +400,7 @@ def _ctx() -> dict[str, object]:
         "token": token_store.status(),
         "stats": store.stats(),
         "channels": len(chm.publish_cached()),
+        "subscriptions": len(store.sub_list()),
         "uptime": int(time.time() - START_AT),
         "base": request.url_root.rstrip("/"),
         "account": store.get_auth(),
@@ -263,6 +414,16 @@ def admin() -> str:
 
 @app.route("/admin/save", methods=["POST"])
 def admin_save() -> ResponseReturnValue:
+    raw_cidrs = (request.form.get("web_allow_cidrs") or "").strip()
+    bad = _invalid_cidrs(raw_cidrs)
+    if bad:
+        flash("未保存：Web 访问 CIDR 格式不正确：%s" % "、".join(bad), "error")
+        return redirect(url_for("admin"))
+    ip = request.remote_addr or ""
+    if raw_cidrs and not _cidr_allowed(raw_cidrs, ip):
+        flash(("未保存：当前 IP %s 不在新白名单内，保存后会立即失去后台访问；请先加入当前网段或留空允许所有" % ip),
+              "error")
+        return redirect(url_for("admin"))
     errors, changed = settings.save(request.form)
     if errors:
         for e in errors:
@@ -319,6 +480,7 @@ def admin_channels() -> str:
     sts = chm.stations_fast()
     codes = [s["code"] for st in sts for s in st["sources"]]
     return render_template("channels.html", stations=sts, rules=store.rules(),
+                           sort_rules=chm.sort_rules_text(),
                            replay=chm.replay_availability(codes),
                            total=sum(len(s["sources"]) for s in sts),
                            live=sum(1 for s in sts if s["enabled"]),
@@ -326,16 +488,171 @@ def admin_channels() -> str:
                            job=jobs.get("refresh-upstream"))
 
 
+def _refresh_active() -> bool:
+    job = jobs.get("refresh-upstream")
+    return bool(job and job["state"] == "running")
+
+
 @app.route("/admin/tasks")
 def admin_tasks() -> ResponseReturnValue:
     return jsonify({"jobs": jobs.listing()})
 
 
+# ---------------- 订阅管理 ----------------
+
+def _sub_days(value: str, default: int = 2) -> int:
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(1, min(n, 7))
+
+
+def _new_token() -> str:
+    while True:
+        token = secrets.token_hex(8)
+        if store.sub_by_token(token) is None:
+            return token
+
+
+_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
+
+
+def _pick_token(raw: str) -> tuple[str, str]:
+    """空 → 随机 token；否则校验自定义 token，返回 (token, 错误信息)。"""
+    token = (raw or "").strip()
+    if not token:
+        return _new_token(), ""
+    if not _TOKEN_RE.match(token):
+        return "", "Token 只能包含字母、数字、_ 和 -，长度 4–64"
+    return token, ""
+
+
+@app.route("/admin/subscriptions")
+def admin_subscriptions() -> str:
+    base = request.url_root.rstrip("/")
+    pub = chm.publish_cached()
+    views: list[dict[str, object]] = []
+    for s in store.sub_list():
+        token = s["token"]
+        names = _selected_stations(s, pub)
+        count = len({c["group"] for c in pub if c["group"] in names})
+        views.append({
+            "id": s["id"], "name": s["name"], "token": token,
+            "cidrs": s["cidrs"], "enable_m3u": s["enable_m3u"],
+            "enable_epg": s["enable_epg"], "epg_days": s["epg_days"],
+            "enabled": s["enabled"], "count": count,
+            "m3u_url": "%s/sub/%s/playlist.m3u" % (base, token),
+            "epg_url": "%s/sub/%s/epg.xml" % (base, token),
+        })
+    return render_template("subscriptions.html", subs=views,
+                           ready=bool(pub),
+                           channels=len(_station_options(pub)))
+
+
+@app.route("/admin/subscriptions/new", methods=["GET", "POST"])
+def admin_subscription_new() -> ResponseReturnValue:
+    if request.method == "POST":
+        cidrs = (request.form.get("cidrs") or "").strip()
+        bad = _invalid_cidrs(cidrs)
+        if bad:
+            flash("CIDR 格式不正确：%s" % "、".join(bad), "error")
+            return redirect(url_for("admin_subscription_new"))
+        stations = request.form.getlist("station")
+        token, terr = _pick_token(request.form.get("token") or "")
+        if terr:
+            flash(terr, "error")
+            return redirect(url_for("admin_subscription_new"))
+        if store.sub_by_token(token):
+            flash("Token 已被占用，请换一个", "error")
+            return redirect(url_for("admin_subscription_new"))
+        _ = store.sub_create(
+            (request.form.get("name") or "").strip() or "未命名订阅",
+            token, cidrs,
+            1 if request.form.get("enable_m3u") else 0,
+            1 if request.form.get("enable_epg") else 0,
+            _sub_days(request.form.get("epg_days") or "2"),
+            stations)
+        flash("订阅已创建，到列表复制地址即可使用" if stations else
+              "订阅已创建，但没有选择任何频道，清单会为空", "ok")
+        return redirect(url_for("admin_subscriptions"))
+
+    pub = chm.publish_cached()
+    return render_template("subscription.html", sub=None, token=_new_token(),
+                           selected=_selected_stations(None, pub),
+                           channel_options=_station_options(pub),
+                           base=request.url_root.rstrip("/"))
+
+
+@app.route("/admin/subscriptions/<int:sid>", methods=["GET", "POST"])
+def admin_subscription_edit(sid: int) -> ResponseReturnValue:
+    sub = store.sub_get(sid)
+    if not sub:
+        abort(404)
+    if request.method == "POST":
+        cidrs = (request.form.get("cidrs") or "").strip()
+        bad = _invalid_cidrs(cidrs)
+        if bad:
+            flash("CIDR 格式不正确：%s" % "、".join(bad), "error")
+            return redirect(url_for("admin_subscription_edit", sid=sid))
+        raw_token = request.form.get("token")
+        if raw_token is None:                 # 局部提交未带 token 时保持原值
+            token, terr = sub["token"], ""
+        else:
+            token, terr = _pick_token(raw_token)
+        if terr:
+            flash(terr, "error")
+            return redirect(url_for("admin_subscription_edit", sid=sid))
+        clash = store.sub_by_token(token)
+        if clash and clash["id"] != sid:
+            flash("Token 已被其它订阅占用，请换一个", "error")
+            return redirect(url_for("admin_subscription_edit", sid=sid))
+        store.sub_update(
+            sid,
+            (request.form.get("name") or "").strip() or "未命名订阅",
+            cidrs,
+            1 if request.form.get("enable_m3u") else 0,
+            1 if request.form.get("enable_epg") else 0,
+            _sub_days(request.form.get("epg_days") or "2"),
+            request.form.getlist("station"),
+            1 if request.form.get("enabled") else 0)
+        if token != sub["token"]:
+            store.sub_set_token(sid, token)
+        flash("订阅已保存", "ok")
+        return redirect(url_for("admin_subscriptions"))
+
+    pub = chm.publish_cached()
+    return render_template("subscription.html", sub=sub, token=sub["token"],
+                           selected=_selected_stations(sub, pub),
+                           channel_options=_station_options(pub),
+                           base=request.url_root.rstrip("/"))
+
+
+@app.route("/admin/subscriptions/<int:sid>/delete", methods=["POST"])
+def admin_subscription_delete(sid: int) -> ResponseReturnValue:
+    if not store.sub_get(sid):
+        abort(404)
+    store.sub_delete(sid)
+    flash("订阅已删除", "ok")
+    return redirect(url_for("admin_subscriptions"))
+
+
+@app.route("/admin/subscriptions/<int:sid>/token", methods=["POST"])
+def admin_subscription_token(sid: int) -> ResponseReturnValue:
+    if not store.sub_get(sid):
+        abort(404)
+    store.sub_set_token(sid, _new_token())
+    flash("已更换 token，旧地址立即失效", "ok")
+    return redirect(url_for("admin_subscription_edit", sid=sid))
+
+
 @app.route("/admin/channels/save", methods=["POST"])
 def channels_save() -> ResponseReturnValue:
+    if _refresh_active():
+        flash("上游刷新进行中，暂时不能修改频道，请等刷新结束", "error")
+        return redirect(url_for("admin_channels"))
     full = request.form.get("form_full") == "1"
     items: list[dict[str, object]] = []
-    orders: list[dict[str, object]] = []
     station_count = 0
     sts = chm.stations_fast()
     if not sts:
@@ -344,11 +661,6 @@ def channels_save() -> ResponseReturnValue:
     for i, st in enumerate(sts):
         station_count = i + 1
         codes = [s["code"] for s in st["sources"]]
-        try:
-            order = int(request.form.get("order_%d" % i, st["order"]) or 0)
-        except ValueError:
-            order = st["order"]
-        orders.extend({"code": c, "sort": order} for c in codes)
         # 每台一组「发布」复选框，可多选；不勾任何一项表示该台不发布。
         picks = {p.strip() for p in request.form.getlist("pub_%d" % i) if p.strip() in codes}
         for s in st["sources"]:
@@ -359,59 +671,58 @@ def channels_save() -> ResponseReturnValue:
                 item["enabled"] = 1 if c in picks else 0
                 item["primary"] = 0        # 主源概念已移除，顺手清掉旧标记
             items.append(item)
-    store.put_channel_prefs(orders)
-    store.put_channel_prefs(items)
-    chm.invalidate()
-    flash("已保存 %d 个台 / %d 个源" % (station_count, len(items)), "ok")
+    if items:
+        store.put_channel_prefs(items)
+    _ = chm.rebuild_cached()            # 用快照重建，不刷新上游
+    flash("已保存 %d 个台 / %d 个源，排序规则实时生效" % (station_count, len(items)), "ok")
     return redirect(url_for("admin_channels"))
 
 
-@app.route("/admin/channels/move", methods=["POST"])
-def channels_move() -> ResponseReturnValue:
-    sts = chm.stations_fast()
-    if not sts:
-        flash("频道列表尚未就绪，稍后刷新页面再操作", "error")
+@app.route("/admin/channels/sort-save", methods=["POST"])
+def channels_sort_save() -> ResponseReturnValue:
+    if _refresh_active():
+        flash("上游刷新进行中，暂时不能修改排序规则", "error")
         return redirect(url_for("admin_channels"))
-    try:
-        i = int(request.form.get("i", "-1"))
-    except ValueError:
-        i = -1
-    j = i - 1 if request.form.get("dir") == "up" else i + 1
-    if 0 <= i < len(sts) and 0 <= j < len(sts):
-        sts[i], sts[j] = sts[j], sts[i]
-        for n, st in enumerate(sts):
-            chm.set_order([s["code"] for s in st["sources"]], (n + 1) * 10)
-        flash("已调整「%s」的顺序" % sts[j]["name"], "ok")
-    return redirect(url_for("admin_channels"))
-
-
-@app.route("/admin/channels/presort", methods=["POST"])
-def channels_presort() -> ResponseReturnValue:
-    sts = chm.stations_fast()
-    if not sts:
-        flash("频道列表尚未就绪，稍后刷新页面再操作", "error")
+    raw = request.form.get("sort_rules") or ""
+    bad: list[str] = []
+    for line in raw.splitlines():
+        pattern = line.strip()
+        if not pattern:
+            continue
+        try:
+            _ = re.compile(pattern)
+        except re.error as e:
+            bad.append("%s（%s）" % (pattern, e))
+    if bad:
+        flash("排序规则有误，未保存：%s" % "；".join(bad), "error")
         return redirect(url_for("admin_channels"))
-    n = chm.presort(sts)
-    flash("已按 CCTV → 卫视 → 其他 预排序（%d 个源）" % n, "ok")
+    store.put_setting("sort_rules", raw.strip())
+    _ = chm.reorder_snapshot()          # 只重排内存，不刷新上游
+    flash("排序规则已保存，立即生效", "ok")
     return redirect(url_for("admin_channels"))
 
 
 @app.route("/admin/channels/refresh", methods=["POST"])
 def channels_refresh() -> ResponseReturnValue:
-    """后台刷新上游频道，立即返回；页面轮询任务状态后自动刷新。"""
-    def work() -> str:
-        _ = iptv.channels(force=True)
-        chm.invalidate()
-        n = chm.presort()
-        return "已从上游刷新并重新预排序（%d 个源）" % n
+    """后台增量刷新上游，带进度；完成后页面自动刷新。"""
+    if _refresh_active():
+        flash("刷新已在后台进行中，请稍候", "ok")
+        return redirect(url_for("admin_channels"))
+
+    def work(report: jobs.Progress) -> str:
+        res = chm.refresh_upstream(report)
+        return "刷新完成：新增 %(added)d，移除 %(removed)d，保留 %(kept)d，频道 %(channels)d 个" % res
 
     _ = jobs.start("refresh-upstream", work)
-    flash("已在后台刷新上游频道，完成后页面会自动更新", "ok")
+    flash("已在后台增量刷新上游，可在本页查看进度", "ok")
     return redirect(url_for("admin_channels"))
 
 
 @app.route("/admin/rules/save", methods=["POST"])
 def rules_save() -> ResponseReturnValue:
+    if _refresh_active():
+        flash("上游刷新进行中，暂时不能修改名称规则", "error")
+        return redirect(url_for("admin_channels"))
     rows: list[dict[str, object]] = []
     for r in store.rules():
         rid = r["id"]
@@ -431,7 +742,7 @@ def rules_save() -> ResponseReturnValue:
                      "replacement": request.form.get("new_r") or "",
                      "enabled": 1})
     store.replace_rules(rows)
-    chm.invalidate()
+    _ = chm.rebuild_cached()            # 用快照重建，不刷新上游
     flash("已保存 %d 条名称规则" % len(rows), "ok")
     return redirect(url_for("admin_channels"))
 
