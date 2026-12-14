@@ -40,7 +40,7 @@ class Program(TypedDict):
 
 _ch_cache: list[ChannelGroup] | None = None
 _ch_cache_ts = 0.0
-_CH_TTL = 300
+_CH_TTL = 1800      # 频道列表缓存 30 分钟；后台调度每 15 分钟强制刷新
 _ch_lock = threading.Lock()
 
 

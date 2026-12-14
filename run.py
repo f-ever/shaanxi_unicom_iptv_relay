@@ -2,12 +2,14 @@ import os
 
 import waitress
 
-from app import store  # pyright: ignore[reportImplicitRelativeImport]
+from app import scheduler, store  # pyright: ignore[reportImplicitRelativeImport]
 from app.web import app  # pyright: ignore[reportImplicitRelativeImport]
 
 
 def main() -> None:
     store.init()                    # 首次运行自动创建 data/iptv.db 与表结构
+    if scheduler.start():           # 后台预热：频道、回看统计、EPG、台标
+        print("后台缓存调度已启动", flush=True)
     host = os.environ.get("HOST", "0.0.0.0")
     port = int(os.environ.get("PORT", "23456"))
     threads = int(os.environ.get("THREADS", "8"))

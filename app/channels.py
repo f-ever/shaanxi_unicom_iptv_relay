@@ -6,6 +6,7 @@ import time
 from collections.abc import Iterable, Mapping
 from typing import TypedDict
 
+from . import cache
 from . import iptv
 from . import settings
 from . import store
@@ -162,11 +163,14 @@ _rp_ts = 0.0
 _rp_data: dict[str, tuple[int, int]] = {}
 
 
-def replay_availability(codes: Iterable[str], date: str = "") -> dict[str, tuple[int, int]]:
+def replay_availability(codes: Iterable[str], date: str = "",
+                        refresh: bool = False) -> dict[str, tuple[int, int]]:
     """按当日节目统计可回看比例：{code: (可回看数, 节目数)}。
 
     上游 forbidReplay 恒为 "1"（对 83 个组都一样，和实际能否回看无关），
     真正的开关在节目级 canReplay。
+    refresh=False 时只返回内存里已有的统计，供管理页即时渲染；
+    后台调度线程用 refresh=True 定时拉取。
     """
     from concurrent.futures import ThreadPoolExecutor
 
@@ -175,22 +179,25 @@ def replay_availability(codes: Iterable[str], date: str = "") -> dict[str, tuple
     day = (date or "").strip() or time.strftime("%Y%m%d")
     now = time.time()
 
+    if _rp_date != day:
+        _rp_data.clear()
+        _rp_date = day
+
+    if not refresh:
+        return {c: _rp_data[c] for c in want if c in _rp_data}
+
     def one(code: str) -> tuple[str, int, int]:
         try:
-            ps = iptv.programs(code, day)
+            ps = cache.programs(code, day, refresh=True)
             return code, sum(1 for p in ps if p["can_replay"]), len(ps)
         except Exception:
             return code, 0, 0
-
-    if _rp_date == day and now - _rp_ts < 120 and all(c in _rp_data for c in want):
-        return {c: _rp_data[c] for c in want}
 
     out: dict[str, tuple[int, int]] = {}
     with ThreadPoolExecutor(max_workers=8) as pool:
         for code, ok, total in pool.map(one, want):
             out[code] = (ok, total)
     _rp_data.update(out)
-    _rp_date = day
     _rp_ts = now
     return out
 
@@ -225,10 +232,24 @@ def stations() -> list[StationRow]:
     return out
 
 
+def stations_fast() -> list[StationRow]:
+    """只读内存快照，绝不触发上游请求（管理页/首页用）。"""
+    return list(_snap_items) if _snap_items is not None else []
+
+
 def publish() -> list[PublishedChannel]:
     """对外发布：每个台发布所有勾选的源，同台按优先级/码率排序。"""
+    return _publish(stations())
+
+
+def publish_cached() -> list[PublishedChannel]:
+    """基于内存快照发布（非阻塞）。"""
+    return _publish(stations_fast())
+
+
+def _publish(sts: Iterable[StationRow]) -> list[PublishedChannel]:
     out: list[PublishedChannel] = []
-    for st in stations():
+    for st in sts:
         srcs = [s for s in st["sources"] if s["enabled"]]
         if not srcs:
             continue
@@ -276,11 +297,13 @@ def _rank_of(name: str) -> int:
     return 3000
 
 
-def presort() -> int:
-    """按 CCTV → 卫视 → 其他 给每个台排号，写回其所有源。"""
-    sts = stations()
+def presort(sts: Iterable[StationRow] | None = None) -> int:
+    """按 CCTV → 卫视 → 其他 给每个台排号，写回其所有源。
+
+    传入快照时不触发上游请求（管理页用）；不传则按需拉取。
+    """
     ranked: list[tuple[int, str, StationRow]] = []
-    for st in sts:
+    for st in (sts if sts is not None else stations()):
         ranked.append((_rank_of(st["name"]), st["name"], st))
     ranked.sort(key=lambda x: (x[0], x[1]))
     items: list[dict[str, object]] = []
@@ -341,29 +364,20 @@ def ensure_seeded() -> None:
         _seeded = True
 
 
-# ---------------- XMLTV（按发布清单） ----------------
+# ---------------- XMLTV（按发布清单，节目走持久化缓存） ----------------
 
-_epg_key = ""
-_epg_ts = 0.0
-_epg_xml = ""
-_EPG_TTL = 600
-
-
-def xmltv(date: str = "", days: int | str = 1, concurrency: int = 8) -> str:
-    global _epg_key, _epg_ts, _epg_xml
+def xmltv(date: str = "", days: int | str = 1, base: str = "",
+          concurrency: int = 8) -> str:
+    """生成 XMLTV。节目单来自 SQLite 缓存，缺失/过期才访问上游。"""
     ensure_seeded()
     span = max(1, min(int(days or 1), 7))
-    base = (date or "").strip() or time.strftime("%Y%m%d")
+    anchor = (date or "").strip() or time.strftime("%Y%m%d")
     try:
-        t0 = time.mktime(time.strptime(base, "%Y%m%d"))
+        t0 = time.mktime(time.strptime(anchor, "%Y%m%d"))
     except ValueError:
         t0 = time.time()
     dates = [time.strftime("%Y%m%d", time.localtime(t0 - i * 86400))
              for i in range(span - 1, -1, -1)]
-    key = ",".join(dates)
-    now = time.time()
-    if _epg_key == key and now - _epg_ts < _EPG_TTL:
-        return _epg_xml
 
     from concurrent.futures import ThreadPoolExecutor
     from xml.sax.saxutils import escape
@@ -377,7 +391,7 @@ def xmltv(date: str = "", days: int | str = 1, concurrency: int = 8) -> str:
     def grab(pair: tuple[PublishedChannel, str]) -> tuple[str, list[iptv.Program]]:
         chn, day = pair
         try:
-            return chn["code"], iptv.programs(chn["code"], day)
+            return chn["code"], cache.programs(chn["code"], day)
         except Exception:
             return chn["code"], []
 
@@ -392,8 +406,9 @@ def xmltv(date: str = "", days: int | str = 1, concurrency: int = 8) -> str:
     for ch in chans:
         lines.append('  <channel id="%s"><display-name>%s</display-name>'
                      % (escape(ch["code"]), escape(ch["name"])))
-        if ch.get("logo"):
-            lines.append('    <icon src="%s"/>' % escape(ch["logo"]))
+        logo = cache.logo_local(ch["logo"], base) if base else ch["logo"]
+        if logo:
+            lines.append('    <icon src="%s"/>' % escape(logo))
         lines.append("  </channel>")
     for ch in chans:
         for p in sorted(day_of.get(ch["code"], []), key=lambda x: x["start"]):
@@ -402,8 +417,4 @@ def xmltv(date: str = "", days: int | str = 1, concurrency: int = 8) -> str:
             lines.append("    <title>%s</title>" % escape(p["title"]))
             lines.append("  </programme>")
     lines.append("</tv>")
-    xml = "\n".join(lines) + "\n"
-    _epg_key = key
-    _epg_ts = now
-    _epg_xml = xml
-    return xml
+    return "\n".join(lines) + "\n"

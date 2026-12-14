@@ -58,6 +58,23 @@ CREATE TABLE IF NOT EXISTS name_rules (
     enabled    INTEGER NOT NULL DEFAULT 1,
     sort       INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS epg_cache (
+    chn        TEXT NOT NULL,
+    date       TEXT NOT NULL,
+    payload    TEXT NOT NULL,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (chn, date)
+);
+CREATE TABLE IF NOT EXISTS logos (
+    key        TEXT PRIMARY KEY,
+    url        TEXT NOT NULL,
+    path       TEXT NOT NULL DEFAULT '',
+    sha        TEXT NOT NULL DEFAULT '',
+    etag       TEXT NOT NULL DEFAULT '',
+    modified   TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    ok         INTEGER NOT NULL DEFAULT 0
+);
 """
 
 
@@ -88,6 +105,22 @@ class AuthRow(TypedDict):
     pass_hash: str
     version: int
     must_change: int
+
+
+class EpgRow(TypedDict):
+    payload: str
+    updated_at: int
+
+
+class LogoRow(TypedDict):
+    key: str
+    url: str
+    path: str
+    sha: str
+    etag: str
+    modified: str
+    updated_at: int
+    ok: int
 
 
 def _as_str(v: object, default: str = "") -> str:
@@ -329,3 +362,98 @@ def get_setting(key: str, default: str = "") -> str:
 
 def put_setting(key: str, value: str) -> None:
     put_many({key: value})
+
+
+# ---------------- EPG 持久化缓存 ----------------
+
+def epg_get(chn: str, date: str) -> EpgRow | None:
+    init()
+    with _connect() as conn:
+        row = _fetchone(conn.execute(
+            "SELECT payload, updated_at FROM epg_cache WHERE chn=? AND date=?", (chn, date)))
+    if not row:
+        return None
+    d = _obj(row)
+    return {"payload": _as_str(d["payload"]), "updated_at": _as_int(d["updated_at"])}
+
+
+def epg_put(chn: str, date: str, payload: str, updated_at: int | None = None) -> None:
+    init()
+    with _connect() as conn:
+        _ = conn.execute(
+            "INSERT INTO epg_cache(chn, date, payload, updated_at) VALUES(?,?,?,?) "
+            + "ON CONFLICT(chn, date) DO UPDATE SET payload=excluded.payload, "
+            + "updated_at=excluded.updated_at",
+            (chn, date, payload, int(updated_at if updated_at is not None else time.time())))
+
+
+def epg_prune(before: str) -> int:
+    """删除早于 yyyyMMdd 的节目缓存，返回删除行数。"""
+    init()
+    with _connect() as conn:
+        cur = conn.execute("DELETE FROM epg_cache WHERE date < ?", (before,))
+        return int(cur.rowcount)
+
+
+# ---------------- 台标缓存 ----------------
+
+def logo_get(key: str) -> LogoRow | None:
+    init()
+    with _connect() as conn:
+        row = _fetchone(conn.execute(
+            "SELECT key, url, path, sha, etag, modified, updated_at, ok FROM logos WHERE key=?",
+            (key,)))
+    if not row:
+        return None
+    d = _obj(row)
+    return {
+        "key": _as_str(d["key"]),
+        "url": _as_str(d["url"]),
+        "path": _as_str(d["path"]),
+        "sha": _as_str(d["sha"]),
+        "etag": _as_str(d["etag"]),
+        "modified": _as_str(d["modified"]),
+        "updated_at": _as_int(d["updated_at"]),
+        "ok": _as_int(d["ok"]),
+    }
+
+
+def logo_put(row: LogoRow) -> None:
+    init()
+    with _connect() as conn:
+        _ = conn.execute(
+            "INSERT INTO logos(key, url, path, sha, etag, modified, updated_at, ok) "
+            + "VALUES(?,?,?,?,?,?,?,?) "
+            + "ON CONFLICT(key) DO UPDATE SET url=excluded.url, path=excluded.path, "
+            + "sha=excluded.sha, etag=excluded.etag, modified=excluded.modified, "
+            + "updated_at=excluded.updated_at, ok=excluded.ok",
+            (row["key"], row["url"], row["path"], row["sha"], row["etag"],
+             row["modified"], row["updated_at"], row["ok"]))
+
+
+def logo_touch(key: str, updated_at: int | None = None) -> None:
+    init()
+    with _connect() as conn:
+        _ = conn.execute("UPDATE logos SET updated_at=? WHERE key=?",
+                         (int(updated_at if updated_at is not None else time.time()), key))
+
+
+def logo_list() -> list[LogoRow]:
+    init()
+    with _connect() as conn:
+        rows = _rows(conn.execute(
+            "SELECT key, url, path, sha, etag, modified, updated_at, ok FROM logos"))
+    out: list[LogoRow] = []
+    for r in rows:
+        d = _obj(r)
+        out.append({
+            "key": _as_str(d["key"]),
+            "url": _as_str(d["url"]),
+            "path": _as_str(d["path"]),
+            "sha": _as_str(d["sha"]),
+            "etag": _as_str(d["etag"]),
+            "modified": _as_str(d["modified"]),
+            "updated_at": _as_int(d["updated_at"]),
+            "ok": _as_int(d["ok"]),
+        })
+    return out

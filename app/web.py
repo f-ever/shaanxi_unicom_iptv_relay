@@ -7,14 +7,15 @@ from datetime import timedelta
 from typing import cast
 
 from flask import (Flask, Response, flash, jsonify, redirect, render_template,
-                   request, session, url_for)
+                   request, send_file, session, url_for)
 from flask.typing import ResponseReturnValue
 from markupsafe import Markup
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from . import auth
+from . import cache
 from . import channels as chm
-from . import config, iptv, settings, store, token_store
+from . import config, iptv, jobs, settings, store, token_store
 
 app = Flask(__name__)
 # 反向代理时让清单/回看 URL 使用外部主机名
@@ -76,7 +77,8 @@ def playlist() -> ResponseReturnValue:
     except Exception as e:
         app.logger.warning("生成清单失败：%s", e)
         return Response("upstream unavailable", status=502)
-    lines = ['#EXTM3U x-tvg-url="%s/epg.xml"' % base]
+    # url-tvg 与 x-tvg-url 两种写法都给，兼容不同播放器
+    lines = ['#EXTM3U url-tvg="%s/epg.xml" x-tvg-url="%s/epg.xml"' % (base, base)]
     for ch in chans:
         extra = ""
         if mode != "none":
@@ -84,7 +86,8 @@ def playlist() -> ResponseReturnValue:
             extra = (' catchup="default" catchup-days="6" catchup-source="%s/replay/%s.m3u8?start=${(b)yyyyMMddHHmmss}&end=${(e)yyyyMMddHHmmss}"'
                      % (base, ch["code"]))
         lines.append('#EXTINF:-1 tvg-id="%s" tvg-name="%s" tvg-logo="%s" group-title="%s"%s,%s'
-                     % (ch["code"], ch["name"], ch["logo"], ch["group"], extra, ch["name"]))
+                     % (ch["code"], ch["name"], cache.logo_local(ch["logo"], base),
+                        ch["group"], extra, ch["name"]))
         lines.append("%s/live/%s.m3u8" % (base, ch["code"]))
     return Response("\n".join(lines) + "\n", mimetype="application/vnd.apple.mpegurl")
 
@@ -114,21 +117,41 @@ def replay(chn: str) -> ResponseReturnValue:
 
 @app.route("/epg/<chn>")
 def epg(chn: str) -> ResponseReturnValue:
+    """单频道日节目单：走 SQLite 缓存，缺省今天，字段为归一化后的节目列表。"""
+    day = (request.args.get("date", "") or "").strip() or time.strftime("%Y%m%d")
     try:
-        return jsonify(iptv.epg(chn, request.args.get("date", "")))
+        progs = cache.programs(chn, day)
     except Exception as e:
         app.logger.warning("拉取 EPG 失败（%s）：%s", chn, e)
         return jsonify({"error": "upstream unavailable", "detail": str(e)}), 502
+    return jsonify({"code": "A000000", "date": day, "programs": progs})
 
 
 @app.route("/epg.xml")
 def epg_xml() -> ResponseReturnValue:
     try:
-        xml = chm.xmltv(request.args.get("date", ""), request.args.get("days", "1"))
+        xml = chm.xmltv(request.args.get("date", ""), request.args.get("days", "1"),
+                        request.url_root.rstrip("/"))
     except Exception as e:
         app.logger.warning("生成 XMLTV 失败：%s", e)
         return Response("upstream unavailable", status=502)
     return Response(xml, mimetype="application/xml")
+
+
+@app.route("/logo/<name>")
+def logo(name: str) -> ResponseReturnValue:
+    """本地台标：缺文件时按需抓取；仍失败才回退上游地址。"""
+    key = name.split("-", 1)[0].split(".", 1)[0]
+    row = store.logo_get(key)
+    if not row:
+        return Response(status=404)
+    if not cache.logo_file(key) and row["url"]:
+        _ = cache.ensure_logo(row["url"])
+    got = cache.logo_file(key)
+    if not got:
+        return redirect(row["url"]) if row["url"] else Response(status=404)
+    path, sha = got
+    return send_file(path, conditional=True, etag=sha[:16], max_age=3600)
 
 
 @app.route("/channels.json")
@@ -213,6 +236,12 @@ def _inject() -> dict[str, object]:
     }
 
 
+@app.template_global()
+def logo_url(url: str) -> str:
+    """模板里统一输出本地台标地址。"""
+    return cache.logo_local(url, request.url_root.rstrip("/"))
+
+
 def _ctx() -> dict[str, object]:
     return {
         "settings": settings.all(),
@@ -220,7 +249,7 @@ def _ctx() -> dict[str, object]:
         "groups": config.GROUPS,
         "token": token_store.status(),
         "stats": store.stats(),
-        "channels": len(_chn_list_safe()[0]),
+        "channels": len(chm.publish_cached()),
         "uptime": int(time.time() - START_AT),
         "base": request.url_root.rstrip("/"),
         "account": store.get_auth(),
@@ -286,13 +315,20 @@ def admin_reset() -> ResponseReturnValue:
 
 @app.route("/admin/channels")
 def admin_channels() -> str:
-    chm.ensure_seeded()
-    sts = chm.stations()
+    # 只读内存快照；上游刷新交给后台任务，页面不再阻塞
+    sts = chm.stations_fast()
     codes = [s["code"] for st in sts for s in st["sources"]]
     return render_template("channels.html", stations=sts, rules=store.rules(),
                            replay=chm.replay_availability(codes),
                            total=sum(len(s["sources"]) for s in sts),
-                           live=sum(1 for s in sts if s["enabled"]))
+                           live=sum(1 for s in sts if s["enabled"]),
+                           loading=not sts,
+                           job=jobs.get("refresh-upstream"))
+
+
+@app.route("/admin/tasks")
+def admin_tasks() -> ResponseReturnValue:
+    return jsonify({"jobs": jobs.listing()})
 
 
 @app.route("/admin/channels/save", methods=["POST"])
@@ -301,7 +337,11 @@ def channels_save() -> ResponseReturnValue:
     items: list[dict[str, object]] = []
     orders: list[dict[str, object]] = []
     station_count = 0
-    for i, st in enumerate(chm.stations()):
+    sts = chm.stations_fast()
+    if not sts:
+        flash("频道列表尚未就绪，稍后刷新页面再保存", "error")
+        return redirect(url_for("admin_channels"))
+    for i, st in enumerate(sts):
         station_count = i + 1
         codes = [s["code"] for s in st["sources"]]
         try:
@@ -328,7 +368,10 @@ def channels_save() -> ResponseReturnValue:
 
 @app.route("/admin/channels/move", methods=["POST"])
 def channels_move() -> ResponseReturnValue:
-    sts = chm.stations()
+    sts = chm.stations_fast()
+    if not sts:
+        flash("频道列表尚未就绪，稍后刷新页面再操作", "error")
+        return redirect(url_for("admin_channels"))
     try:
         i = int(request.form.get("i", "-1"))
     except ValueError:
@@ -344,16 +387,26 @@ def channels_move() -> ResponseReturnValue:
 
 @app.route("/admin/channels/presort", methods=["POST"])
 def channels_presort() -> ResponseReturnValue:
-    n = chm.presort()
+    sts = chm.stations_fast()
+    if not sts:
+        flash("频道列表尚未就绪，稍后刷新页面再操作", "error")
+        return redirect(url_for("admin_channels"))
+    n = chm.presort(sts)
     flash("已按 CCTV → 卫视 → 其他 预排序（%d 个源）" % n, "ok")
     return redirect(url_for("admin_channels"))
 
 
 @app.route("/admin/channels/refresh", methods=["POST"])
 def channels_refresh() -> ResponseReturnValue:
-    _ = iptv.channels(force=True)
-    n = chm.presort()
-    flash("已从上游刷新并重新预排序（%d 个源）" % n, "ok")
+    """后台刷新上游频道，立即返回；页面轮询任务状态后自动刷新。"""
+    def work() -> str:
+        _ = iptv.channels(force=True)
+        chm.invalidate()
+        n = chm.presort()
+        return "已从上游刷新并重新预排序（%d 个源）" % n
+
+    _ = jobs.start("refresh-upstream", work)
+    flash("已在后台刷新上游频道，完成后页面会自动更新", "ok")
     return redirect(url_for("admin_channels"))
 
 

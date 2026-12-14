@@ -2,6 +2,22 @@
 {% block title %}频道管理 · IPTV 中转服务{% endblock %}
 {% block body %}
 
+{% if loading %}
+<section>
+  <h2>正在初始化频道</h2>
+  <p class="muted">后台正在从上游拉取频道列表与节目单，本页会自动刷新。</p>
+</section>
+{% endif %}
+{% if job and job.state == 'running' %}
+<section>
+  <p><span class="pill">后台刷新中…</span> 完成后本页自动更新，可以先做其它操作。</p>
+</section>
+{% elif job and job.state == 'error' %}
+<section>
+  <p class="pill bad">上次后台刷新失败：{{ job.error }}</p>
+</section>
+{% endif %}
+
 <div class="cards">
   <div class="card"><div class="k">上游源</div><div class="v">{{ total }}</div>
     <div class="s">{{ stations|length }} 个台</div></div>
@@ -52,7 +68,7 @@
       {% if st.best and st.best.logo %}
         <span style="display:flex;align-items:center;justify-content:center;width:66px;height:34px;
                      background:#9ca3af;border-radius:6px;padding:3px;flex:0 0 auto">
-          <img src="{{ st.best.logo }}" alt="" referrerpolicy="no-referrer" loading="lazy"
+          <img src="{{ logo_url(st.best.logo) }}" alt="" referrerpolicy="no-referrer" loading="lazy"
                onerror="this.parentNode.style.display='none'"
                style="max-width:100%;max-height:100%;object-fit:contain">
         </span>
@@ -111,5 +127,25 @@
             onclick="return confirm('从上游重新拉取并预排序，继续？')">刷新上游</button>
   </div>
 </form>
+
+{% if loading or (job and job.state == 'running') %}
+<script>
+  (function () {
+    var timer = setInterval(function () {
+      fetch("/admin/tasks").then(function (r) { return r.json(); }).then(function (d) {
+        var list = d.jobs || [];
+        var job = null;
+        for (var i = 0; i < list.length; i++) {
+          if (list[i].name === "refresh-upstream") { job = list[i]; break; }
+        }
+        if (!job || job.state !== "running") {
+          clearInterval(timer);
+          location.reload();
+        }
+      }).catch(function () { });
+    }, 2500);
+  })();
+</script>
+{% endif %}
 
 {% endblock %}
