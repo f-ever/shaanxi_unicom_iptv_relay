@@ -2,14 +2,18 @@ services:
   iptv-relay:
     build:
       context: .
-      dockerfile: Dockerfile
+      # 默认官方源 Dockerfile；国内网络可临时改用：
+      #   DOCKERFILE=Dockerfile.cn docker compose build
+      dockerfile: "${DOCKERFILE:-Dockerfile}"
+      network: host
     image: shaanxi-iptv-relay:latest
     container_name: iptv-relay
     restart: unless-stopped
 
     ports:
-      # 宿主机端口:容器端口（容器内固定 23456，改了要同步改下面的 PORT/健康检查）
       - "23456:23456"
+    networks:
+      - iptv
 
     environment:
       PORT: "23456"
@@ -33,3 +37,7 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+
+networks:
+  iptv:
+    driver: bridge

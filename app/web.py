@@ -46,12 +46,23 @@ def _chn_list() -> list[chm.PublishedChannel]:
     return chm.publish()
 
 
+def _chn_list_safe() -> tuple[list[chm.PublishedChannel], str]:
+    """拉取发布清单；上游/DNS 不可达时返回空列表和错误文本，保证页面仍能打开。"""
+    try:
+        return _chn_list(), ""
+    except Exception as e:
+        app.logger.warning("拉取频道列表失败：%s", e)
+        return [], "%s: %s" % (type(e).__name__, e)
+
+
 # ---------------- 对外接口 ----------------
 
 @app.route("/")
 def index() -> str:
     base = request.url_root.rstrip("/")
-    return render_template("index.html", base=base, channels=len(_chn_list()),
+    chans, load_error = _chn_list_safe()
+    return render_template("index.html", base=base, channels=len(chans),
+                           load_error=load_error,
                            uptime=int(time.time() - START_AT),
                            token=token_store.status())
 
@@ -60,8 +71,13 @@ def index() -> str:
 def playlist() -> ResponseReturnValue:
     base = request.url_root.rstrip("/")
     mode = (request.args.get("catchup") or "emby").lower()
+    try:
+        chans = _chn_list()
+    except Exception as e:
+        app.logger.warning("生成清单失败：%s", e)
+        return Response("upstream unavailable", status=502)
     lines = ['#EXTM3U x-tvg-url="%s/epg.xml"' % base]
-    for ch in _chn_list():
+    for ch in chans:
         extra = ""
         if mode != "none":
             # Kodi/TVBox 等客户端用；Emby/Jellyfin 会忽略该标签
@@ -98,26 +114,38 @@ def replay(chn: str) -> ResponseReturnValue:
 
 @app.route("/epg/<chn>")
 def epg(chn: str) -> ResponseReturnValue:
-    return jsonify(iptv.epg(chn, request.args.get("date", "")))
+    try:
+        return jsonify(iptv.epg(chn, request.args.get("date", "")))
+    except Exception as e:
+        app.logger.warning("拉取 EPG 失败（%s）：%s", chn, e)
+        return jsonify({"error": "upstream unavailable", "detail": str(e)}), 502
 
 
 @app.route("/epg.xml")
 def epg_xml() -> ResponseReturnValue:
-    xml = chm.xmltv(request.args.get("date", ""), request.args.get("days", "1"))
+    try:
+        xml = chm.xmltv(request.args.get("date", ""), request.args.get("days", "1"))
+    except Exception as e:
+        app.logger.warning("生成 XMLTV 失败：%s", e)
+        return Response("upstream unavailable", status=502)
     return Response(xml, mimetype="application/xml")
 
 
 @app.route("/channels.json")
 def channels_json() -> ResponseReturnValue:
-    return jsonify(_chn_list())
+    try:
+        return jsonify(_chn_list())
+    except Exception as e:
+        app.logger.warning("导出频道 JSON 失败：%s", e)
+        return jsonify({"error": "upstream unavailable", "detail": str(e)}), 502
 
 
 @app.route("/healthz")
 def healthz() -> ResponseReturnValue:
+    """进程级存活检查：只读本地状态，不访问上游，避免上游/DNS 异常时健康检查失败。"""
     t = token_store.status()
     return jsonify({
         "ok": True,
-        "channels": len(_chn_list()),
         "token_age": t["age"],
         "uptime": int(time.time() - START_AT),
     })
@@ -192,7 +220,7 @@ def _ctx() -> dict[str, object]:
         "groups": config.GROUPS,
         "token": token_store.status(),
         "stats": store.stats(),
-        "channels": len(_chn_list()),
+        "channels": len(_chn_list_safe()[0]),
         "uptime": int(time.time() - START_AT),
         "base": request.url_root.rstrip("/"),
         "account": store.get_auth(),

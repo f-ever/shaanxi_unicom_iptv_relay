@@ -8,7 +8,8 @@
 FROM python:3.14-slim-bookworm AS build
 
 WORKDIR /src
-ENV PIP_NO_CACHE_DIR=1 \
+ENV DEBIAN_FRONTEND=noninteractive \
+    PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
 # PyInstaller 在 Linux 上需要 objdump 分析二进制依赖（binutils 提供）
@@ -26,14 +27,17 @@ RUN python build.py
 # ---- 运行阶段 ----
 FROM debian:bookworm-slim
 
+# 非交互安装，并让 tzdata 直接按此时区配置
+ENV DEBIAN_FRONTEND=noninteractive \
+    TZ=Asia/Shanghai
+
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates curl tzdata \
         libssl3 zlib1g libsqlite3-0 libffi8 \
     && rm -rf /var/lib/apt/lists/*
 
-ENV TZ=Asia/Shanghai \
-    LANG=C.UTF-8 \
+ENV LANG=C.UTF-8 \
     PORT=23456 \
     IPTV_DB=/data/iptv.db
 

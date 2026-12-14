@@ -51,17 +51,63 @@ PORT=23456 IPTV_DB=/srv/iptv/iptv.db ./dist/iptv-relay/iptv-relay
 
 - PyInstaller 不支持交叉编译：要 Linux 二进制就在 Linux 上构建（或直接用下面的 Docker 构建）。
 
+## 打包源码
+
+`pack.sh` / `pack.ps1` 把整个项目源码打成可分发压缩包（版本号取 git tag），
+自动排除 `.venv/`、`data/`（含账号库）、`dist/`、`build/`、`.git/`、`__pycache__`、`*.pyc`、`.env`，
+并输出 SHA256。
+
+```bash
+# Linux / macOS / Git Bash
+bash pack.sh                  # → dist/iptv-relay-v1.0.0-src.tar.gz
+bash pack.sh -o /tmp/release  # 指定输出目录
+```
+
+```powershell
+# Windows PowerShell
+.\pack.ps1                    # → dist\iptv-relay-v1.0.0-src.zip
+.\pack.ps1 -Output D:\release # 指定输出目录
+```
+
+压缩包内是 `iptv-relay-v1.0.0-src/` 目录，包含 `app/`、`tools/`、`Dockerfile`、`Dockerfile.cn`、
+`docker-compose.yml`、`build.py`、`requirements*.txt`、`README.md` 等；不含任何运行数据。
+
 ## Docker 部署
 
-`Dockerfile` 是两阶段构建：先用 PyInstaller 打出自带运行时的二进制，再复制进精简的
+两阶段构建：先用 PyInstaller 打出自带运行时的二进制，再复制进精简的
 `debian:bookworm-slim` 运行层，**容器里不需要 Python**。`docker-compose.yml` 已配好端口、
-数据卷与健康检查。
+数据卷与健康检查，默认使用官方源的 `Dockerfile`。
+
+国内网络若在 `apt-get update` 阶段报 `Temporary failure resolving 'deb.debian.org'`
+（或 pip 访问 PyPI 超时），改用 `Dockerfile.cn`：apt 走清华镜像、pip 走清华 PyPI 镜像。
+它不是默认，按需指定：
 
 ```bash
 cd server
-docker compose up -d --build      # 首次构建约 1–2 分钟
+DOCKERFILE=Dockerfile.cn docker compose up -d --build
 docker compose logs -f
-docker compose ps                 # 健康状态 healthy
+docker compose ps                   # 健康状态 healthy
+```
+
+也可以不走 compose：
+
+```bash
+docker build -f Dockerfile.cn -t shaanxi-iptv-relay:cn .
+docker run -d --name iptv-relay -p 23456:23456 -v "$PWD/data:/data" shaanxi-iptv-relay:cn
+```
+
+镜像源可换（清华 → 阿里云等）：
+
+```bash
+DOCKERFILE=Dockerfile.cn docker compose build \
+  --build-arg APT_MIRROR=https://mirrors.aliyun.com \
+  --build-arg PIP_INDEX=https://mirrors.aliyun.com/pypi/simple/
+```
+
+海外网络直接用默认：
+
+```bash
+docker compose up -d --build
 ```
 
 - 访问 `http://<主机>:23456/`，管理页 `/admin`；初始账号 `admin / admin`，
@@ -69,6 +115,8 @@ docker compose ps                 # 健康状态 healthy
 - 数据库持久化在宿主机 `./data`（容器内 `/data`），删容器不丢配置。
 - 升级：`docker compose up -d --build`；只重启：`docker compose restart`。
 - 反向代理 / HTTPS 时把 `COOKIE_SECURE=1` 加进 `environment`。
+- 若连 Docker Hub 拉基础镜像都慢，需要给 Docker 配置 registry mirror（这一步在 Docker
+  守护进程配置里，Dockerfile 无法代劳）。
 
 ## 管理登录
 

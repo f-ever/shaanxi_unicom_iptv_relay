@@ -1,5 +1,6 @@
 # 运行期数据（SQLite：设置 + authToken，含真实凭据，不入库）
-data/
+data/*
+!data/.gitkeep
 app/token.json
 
 # Python

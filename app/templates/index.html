@@ -2,6 +2,16 @@
 {% block title %}概览 · IPTV 中转服务{% endblock %}
 {% block body %}
 
+{% if load_error %}
+<section>
+  <h2>上游暂不可用</h2>
+  <p class="muted">拉取频道列表失败：<code>{{ load_error }}</code></p>
+  <p class="muted">页面本身仍可用。请检查容器能否解析
+    <code>epg-cucc.live.gitv.tv</code>；恢复网络后到 <a href="{{ base }}/admin/channels">频道管理</a>
+    点「刷新上游」。</p>
+</section>
+{% endif %}
+
 <div class="cards">
   <div class="card">
     <div class="k">频道数</div><div class="v">{{ channels }}</div>

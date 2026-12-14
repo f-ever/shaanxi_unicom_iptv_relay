@@ -1,0 +1,86 @@
+# 中国大陆网络专用构建文件：Debian apt 与 pip 均走国内镜像。
+# 不是 compose 默认，按需手动使用。
+#
+# 用法：
+#   DOCKERFILE=Dockerfile.cn docker compose build   # 走 compose 但换本文件
+#   docker build -f Dockerfile.cn -t shaanxi-iptv-relay:cn .
+#
+# 换镜像（可选，构建时传参）：
+#   docker compose build \
+#     --build-arg APT_MIRROR=https://mirrors.aliyun.com \
+#     --build-arg PIP_INDEX=https://mirrors.aliyun.com/pypi/simple/
+#
+# 说明：apt 用 http 是为了在装 ca-certificates 之前就能更新索引；
+# 包完整性仍由 base 镜像内置的 debian-archive-keyring 校验。
+
+ARG APT_MIRROR=http://mirrors.tuna.tsinghua.edu.cn
+ARG PIP_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple/
+
+# ---- 构建阶段 ----
+# 构建层与运行层必须同为 Debian 12（bookworm，glibc 2.36）。
+FROM python:3.14-slim-bookworm AS build
+
+ARG APT_MIRROR
+ARG PIP_INDEX
+
+WORKDIR /src
+ENV DEBIAN_FRONTEND=noninteractive \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+# 国内 apt 源 + PyInstaller 需要的 objdump（binutils）
+RUN set -eux; \
+    rm -f /etc/apt/sources.list.d/debian.sources; \
+    printf '%s\n' \
+        "deb ${APT_MIRROR}/debian bookworm main" \
+        "deb ${APT_MIRROR}/debian bookworm-updates main" \
+        "deb ${APT_MIRROR}/debian-security bookworm-security main" \
+        > /etc/apt/sources.list; \
+    apt-get -o Acquire::Retries=5 update; \
+    apt-get install -y --no-install-recommends binutils; \
+    rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt requirements-build.txt ./
+RUN pip install --index-url "${PIP_INDEX}" --retries 5 --timeout 60 \
+        -r requirements.txt -r requirements-build.txt
+
+COPY app ./app
+COPY run.py build.py ./
+RUN python build.py
+
+# ---- 运行阶段 ----
+FROM debian:bookworm-slim
+
+ARG APT_MIRROR
+
+# 非交互安装，并让 tzdata 直接按此时区配置
+ENV DEBIAN_FRONTEND=noninteractive \
+    TZ=Asia/Shanghai
+
+RUN set -eux; \
+    rm -f /etc/apt/sources.list.d/debian.sources; \
+    printf '%s\n' \
+        "deb ${APT_MIRROR}/debian bookworm main" \
+        "deb ${APT_MIRROR}/debian bookworm-updates main" \
+        "deb ${APT_MIRROR}/debian-security bookworm-security main" \
+        > /etc/apt/sources.list; \
+    apt-get -o Acquire::Retries=5 update; \
+    apt-get install -y --no-install-recommends \
+        ca-certificates curl tzdata \
+        libssl3 zlib1g libsqlite3-0 libffi8; \
+    rm -rf /var/lib/apt/lists/*
+
+ENV LANG=C.UTF-8 \
+    PORT=23456 \
+    IPTV_DB=/data/iptv.db
+
+WORKDIR /app
+COPY --from=build /src/dist/iptv-relay/ /app/
+
+VOLUME ["/data"]
+EXPOSE 23456
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD curl -fsS "http://127.0.0.1:${PORT}/healthz" || exit 1
+
+ENTRYPOINT ["/app/iptv-relay"]
