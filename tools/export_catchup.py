@@ -1,14 +1,16 @@
 """把已播节目导出成 .strm 点播库，供 Emby / Jellyfin 当普通媒体库扫描。
 
 Emby 与 Jellyfin 的 Live TV 都不支持 M3U catchup（Emby 开发者 2026-01 明确回复待实现），
-回看走"点播库"这条最稳的路：每个节目一个 .strm（内容是 /replay 的 m3u8 地址）+ 同名 .nfo。
+回看走"点播库"这条最稳的路：每个节目一个 .strm（内容是订阅回看
+/sub/<token>/replay/<chn>.m3u8 地址）+ 同名 .nfo。
 
 两种布局：
   --layout series（默认）一个频道 = 一部剧集，Season 01 下按时间排 episode，适合「电视节目」库
   --layout movie        每个节目一个独立条目，适合「电影/其他视频」库
 
-用法：
-  python tools/export_catchup.py --out D:/media/回看 --days 2 --base http://192.168.1.10:23456
+用法（--base 必须是带 token 的订阅基址）：
+  python tools/export_catchup.py --out D:/media/回看 --days 2 \
+    --base http://192.168.1.10:23456/sub/<TOKEN>
 """
 
 import argparse
@@ -113,7 +115,8 @@ def write_series(out: str, base: str, ch: channels.PublishedChannel,
 def main() -> None:
     ap = argparse.ArgumentParser()
     _ = ap.add_argument("--out", required=True, help="媒体库目录（Emby/Jellyfin 里添加为媒体库）")
-    _ = ap.add_argument("--base", default="http://127.0.0.1:23456", help="中转服务对外地址")
+    _ = ap.add_argument("--base", default="http://127.0.0.1:23456",
+                        help="订阅基址，形如 http://<主机>:23456/sub/<TOKEN>（旧公开地址已失效）")
     _ = ap.add_argument("--days", type=int, default=2, help="导出最近几天（1-6）")
     _ = ap.add_argument("--min", type=int, default=300, help="最短节目时长（秒），过滤短节目")
     _ = ap.add_argument("--channels", default="", help="只导这些 chnCode，逗号分隔")

@@ -190,7 +190,7 @@ def replay_availability(codes: Iterable[str], date: str = "",
                         refresh: bool = False) -> dict[str, tuple[int, int]]:
     """按当日节目统计可回看比例：{code: (可回看数, 节目数)}。
 
-    上游 forbidReplay 恒为 "1"（对 83 个组都一样，和实际能否回看无关），
+    上游 forbidReplay 恒为 "1"（各频道组一致，和实际能否回看无关），
     真正的开关在节目级 canReplay。
     refresh=False 时只返回内存里已有的统计，供管理页即时渲染；
     后台调度线程用 refresh=True 定时拉取。
